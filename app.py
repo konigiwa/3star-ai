@@ -9,13 +9,13 @@ from google.oauth2.service_account import Credentials
 from datetime import datetime
 from collections import Counter
 
-st.set_page_config(page_title="3星彩 AI 低風險實戰系統", page_icon="🎯", layout="centered")
+st.set_page_config(page_title="3星彩 AI 雙模式實戰驗證系統", page_icon="🎯", layout="centered")
 
-st.title("🎯 3星彩 AI 低風險鎖尾實戰系統")
-st.caption("100% 台彩真實給獎規則 • 低風險鎖尾保本策略 • 雲端模擬測試與永久對獎")
+st.title("🎯 3星彩 AI 雙模式實戰驗證系統")
+st.caption("低風險鎖尾 vs 資金回收冠軍 • 未來期數真實命中率追蹤 • 中獎紅底醒目標示")
 
 # ==========================================
-# 1. Google 試算表永久資料庫（含一鍵清空）& 0.5秒極速增量爬蟲
+# 1. Google 試算表永久資料庫（支援雙模式紀錄與清空）& 極速增量爬蟲
 # ==========================================
 def get_google_sheet():
     if "GCP_JSON" in os.environ:
@@ -36,13 +36,17 @@ def load_records():
         pass
     return []
 
-def save_record(target_after_draw, picks):
+def save_record(target_after_draw, mode_label, picks):
     try:
         sheet = get_google_sheet()
         if sheet:
+            # 檢查第一列標題是否已包含 mode 欄位，若無則自動補齊
+            first_row = sheet.row_values(1)
+            if "mode" not in first_row:
+                sheet.update("A1:D1", [["time", "after_draw", "mode", "picks"]])
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
             picks_str = " 、 ".join(picks)
-            sheet.append_row([now_str, str(target_after_draw), picks_str])
+            sheet.append_row([now_str, str(target_after_draw), mode_label, picks_str])
             return True
     except Exception as e:
         st.error(f"雲端存檔失敗：{e}")
@@ -53,7 +57,7 @@ def clear_records():
         sheet = get_google_sheet()
         if sheet:
             sheet.clear()
-            sheet.append_row(["time", "after_draw", "picks"])
+            sheet.append_row(["time", "after_draw", "mode", "picks"])
             return True
     except Exception as e:
         st.error(f"清空紀錄失敗：{e}")
@@ -176,7 +180,6 @@ def get_missing_stats(data):
         missing[d_str] = count
     return missing
 
-# 專門計算「個位數（最後一碼）」的獨立遺漏期數
 def get_tail_missing(data):
     tail_miss = {}
     for d in range(10):
@@ -184,7 +187,7 @@ def get_tail_missing(data):
         count = 0
         for num in reversed(data):
             if num[2] == d_str:
-                break
+               break
             count += 1
         tail_miss[d_str] = count
     return tail_miss
@@ -195,7 +198,6 @@ def check_entry_signal(data):
     recent_sums = [sum(int(c) for c in num) for num in data[-3:]]
     extreme_sum = all(s <= 10 for s in recent_sums) or all(s >= 17 for s in recent_sums)
     
-    # 當個位數出現連槓 >= 16 期未開，或和值連3期極端偏態時亮綠燈
     if max_tail_m >= 16 or extreme_sum:
         reasons = []
         if max_tail_m >= 16:
@@ -222,7 +224,7 @@ else:
     st.warning(f"🟡 **本期進場訊號：亮黃燈（建議觀望不買，省下本金）** ｜ 原因：{signal_reason}")
 
 # ==========================================
-# 3. 六大策略選號引擎（新增 🛡️ 低風險鎖尾策略：只買 2 注 50 元）
+# 3. 策略選號引擎 & 100% 台彩官方末碼給獎判定
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
     if kill_digits is None:
@@ -236,7 +238,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
         d = int(ch)
         related_digits.update([str(d), str((d + 1) % 10), str((d - 1) % 10)])
 
-    # 🛡️ 低風險鎖尾策略：精選 2 個最強「個位數」，搭配最佳百位與十位，只買 2 注（成本 50 元）
     if strategy == "low_risk_tail":
         tail_miss = get_tail_missing(past_data)
         tail_counts = Counter(num[2] for num in past_data[-30:])
@@ -245,7 +246,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
             d_str = str(i)
             if d_str in kill_digits:
                 continue
-            # 結合「個位數連槓遺漏回補」與「近30期個位熱度」
             s = (tail_miss[d_str] * 1.5) + (tail_counts.get(d_str, 0) * 1.2)
             tail_scores.append((s, d_str))
         tail_scores.sort(reverse=True)
@@ -253,7 +253,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
             return []
         best_tails = [tail_scores[0][1], tail_scores[1][1]]
 
-        # 找出百位與十位各自最常開出的前 2 個數字進行搭配
         hun_top = [d for d, _ in Counter(num[0] for num in past_data[-50:]).most_common(5) if d not in kill_digits]
         ten_top = [d for d, _ in Counter(num[1] for num in past_data[-50:]).most_common(5) if d not in kill_digits]
         if not hun_top or not ten_top:
@@ -266,7 +265,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
             picks.append(f"{h_d}{t_d}{t_digit}")
         return picks
 
-    # 🎡 4碼輪盤集中覆蓋派
     if strategy == "wheel_4":
         scores_4 = []
         for i in range(10):
@@ -348,7 +346,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
         picks.add(num_str)
     return list(picks)
 
-# 100% 符合台灣彩券官方「壹獎至參獎」真實給獎規則（嚴格對末1碼、末2碼、全3碼）
 def evaluate_ticket(pred, actual):
     if pred == actual:
         return 3, 5000, f"{pred}(壹獎全中 $5,000)"
@@ -387,13 +384,12 @@ def run_backtest(data):
                 scores[key]["wins"] += 1
                 scores[key]["prize"] += period_prize
 
-    # 依據「資金回收率（總獎金 / 總成本）」選出最抗跌、風險最低的冠軍策略
     best_k = max(strategies.keys(), key=lambda k: (scores[k]["prize"] / max(1, scores[k]["cost"])))
     return strategies, scores, best_k, total_len - window_size
 
 strategies, scores, best_strategy, test_periods = run_backtest(history_data)
 # ==========================================
-# 4. 殺號設定與最新推薦號碼區塊（支援低風險 2 注模式）
+# 4. 殺號設定與最新推薦號碼區塊（雙模式切換與儲存）
 # ==========================================
 st.divider()
 st.subheader("✂️ 步驟一：自訂殺號（可選，排除不想買的數字）")
@@ -403,13 +399,14 @@ kill_list = st.multiselect(
     default=[]
 )
 
-st.subheader("✨ 步驟二：AI 推薦實戰注單（建議先雲端儲存模擬測試）")
-mode_choice = st.radio(
-    "選擇選號模式：",
-    options=["🛡️ 低風險鎖尾模式（每期只買 2 注 $50，中末1碼即回本）", f"🏆 大數據資金回收率冠軍（{strategies[best_strategy]}）"],
-    index=0
-)
-active_strategy = "low_risk_tail" if "低風險鎖尾" in mode_choice else best_strategy
+st.subheader("✨ 步驟二：AI 推薦實戰注單（雙模式未來期數驗證）")
+mode_opt_1 = "🛡️ 低風險鎖尾模式（每期只買 2 注 $50，中末1碼即回本）"
+mode_opt_2 = f"🏆 大數據資金回收率冠軍（{strategies[best_strategy]}）"
+
+mode_choice = st.radio("選擇要產生並驗證的模式：", options=[mode_opt_1, mode_opt_2], index=0)
+is_tail_mode = (mode_choice == mode_opt_1)
+active_strategy = "low_risk_tail" if is_tail_mode else best_strategy
+short_mode_name = "🛡️ 低風險鎖尾模式" if is_tail_mode else "🏆 資金回收率冠軍"
 
 if "current_picks" not in st.session_state or st.session_state.get("last_mode") != active_strategy or st.button("🎲 重新演算推薦號碼", type="primary", use_container_width=True):
     st.session_state.current_picks = generate_picks(history_data[-50:], active_strategy, 5, kill_list)
@@ -425,30 +422,51 @@ else:
         with cols[idx]:
             st.metric(label=f"第 {idx+1} 注 ($25)", value=num, delta=f"鎖定尾數 {num[2]}", delta_color="off")
 
-    st.caption(f"💡 本組推薦共 **{len(picks_to_show)} 注**，模擬單期成本 **${len(picks_to_show)*25} 元**（只要開獎個位數對中任一注即領回 $50）。")
+    st.caption(f"💡 目前模式：**{short_mode_name}** ｜ 共 **{len(picks_to_show)} 注**，模擬單期成本 **${len(picks_to_show)*25} 元**。")
 
-    if st.button("📌 儲存這組號碼到「Google 雲端對獎紀錄本」進行模擬測試", use_container_width=True):
-        if save_record(last_draw, picks_to_show):
-            st.success("✅ 已永久存入你的 Google 試算表！等下一期開獎更新後系統會自動幫你結算損益。")
+    if st.button(f"📌 儲存這組【{short_mode_name}】號碼進行未來期數驗證", use_container_width=True):
+        if save_record(last_draw, short_mode_name, picks_to_show):
+            st.success(f"✅ 已將【{short_mode_name}】存入雲端驗證本！等下一期開獎更新後會自動比對並標記紅底。")
 
 # ==========================================
-# 5. Google 雲端永久自動對獎紀錄本（100% 官方末碼給獎 + 一鍵清空）
+# 5. 雙模式未來期數實戰驗證看板 & 中獎紅底醒目標示紀錄本
 # ==========================================
 st.divider()
-st.subheader("📒 我的雲端自動對獎紀錄本（模擬實戰損益追蹤）")
+st.subheader("📒 未來期數實戰驗證追蹤本（中獎紅底醒目標示）")
 saved_records = load_records()
 
 if not saved_records:
-    st.caption("目前雲端尚無紀錄。產生號碼後點擊上方「📌 儲存」按鈕即可開始連續測試！")
+    st.caption("目前雲端尚無驗證紀錄。建議兩種模式各按一次「📌 儲存」同步追蹤未來每一期的真實命中率！")
 else:
-    for rec in saved_records[:15]:
+    # 統計兩種模式在「已開獎的未來期數」中之真實命中率與損益
+    stats_tracker = {
+        "🛡️ 低風險鎖尾模式": {"tested": 0, "wins": 0, "cost": 0, "prize": 0},
+        "🏆 資金回收率冠軍": {"tested": 0, "wins": 0, "cost": 0, "prize": 0}
+    }
+
+    rendered_items = []
+    for rec in saved_records:
         after_draw = str(rec.get("after_draw", "")).zfill(3)
+        rec_mode = str(rec.get("mode", "🛡️ 低風險鎖尾模式")).strip()
+        if rec_mode not in stats_tracker:
+            rec_mode = "🛡️ 低風險鎖尾模式"
         raw_picks = str(rec.get("picks", ""))
         my_nums = [n.strip().zfill(3) for n in raw_picks.split("、") if n.strip()]
         cost = len(my_nums) * 25
-        
-        status_text = f"⏳ 等待下一期開獎（依據 `{after_draw}` 期後預測｜成本 ${cost}）"
-        if after_draw != last_draw:
+        time_str = rec.get("time", "")
+
+        if after_draw == last_draw:
+            # 尚未開獎（等待下一期）
+            rendered_items.append(
+                f"<div style='padding:10px; border-radius:8px; border:1px solid #ddd; margin-bottom:8px;'>"
+                f"⏳ <b>[{rec_mode}]</b> {time_str} ｜ 號碼：<code>{' 、 '.join(my_nums)}</code> ｜ "
+                f"等待下一期開獎（依據 <code>{after_draw}</code> 期後預測｜成本 ${cost}）</div>"
+            )
+        else:
+            # 已開獎，計入未來期數驗證統計
+            stats_tracker[rec_mode]["tested"] += 1
+            stats_tracker[rec_mode]["cost"] += cost
+
             total_prize = 0
             hit_details = []
             for p in my_nums:
@@ -457,12 +475,42 @@ else:
                     total_prize += prize
                     hit_details.append(desc)
             net = total_prize - cost
+
             if total_prize > 0:
-                status_text = f"🎉 **領回 ${total_prize:,} 元（淨損益 ${net:+,}）** ｜ {' 、 '.join(hit_details)}"
+                stats_tracker[rec_mode]["wins"] += 1
+                stats_tracker[rec_mode]["prize"] += total_prize
+                # 中獎使用醒目紅底框標示，並清楚註記中哪個模式與號碼！
+                rendered_items.append(
+                    f"<div style='background-color:#FFEBEB; color:#A80000; padding:12px; border-radius:8px; border:2px solid #FF4B4B; margin-bottom:10px;'>"
+                    f"🎉 <b>【當期中獎｜{rec_mode}】</b>（{time_str}）<br>"
+                    f"📌 <b>命中號碼與獎項：{' 、 '.join(hit_details)}</b>（對照開獎 <code>{last_draw}</code>）<br>"
+                    f"💰 領回獎金：<b>${total_prize:,} 元</b> ｜ 本期淨損益：<b>${net:+,} 元</b></div>"
+                )
             else:
-                status_text = f"💨 未中獎（開出 `{last_draw}`｜淨損益 -${cost}）"
-                
-        st.markdown(f"**{rec.get('time', '')}** ｜ 號碼：`{' 、 '.join(my_nums)}` ｜ {status_text}")
+                rendered_items.append(
+                    f"<div style='padding:10px; border-radius:8px; border:1px solid #e0e0e0; color:#555; margin-bottom:8px;'>"
+                    f"💨 <b>[{rec_mode}]</b> {time_str} ｜ 號碼：<code>{' 、 '.join(my_nums)}</code> ｜ "
+                    f"未中獎（開出 <code>{last_draw}</code>｜淨損益 -${cost}）</div>"
+                )
+
+    # 顯示雙模式未來期數真實命中率對比看板
+    st.markdown("#### 📊 雙模式「未來期數」真實命中率累積統計")
+    c_m1, c_m2 = st.columns(2)
+    for col_box, m_key in zip([c_m1, c_m2], ["🛡️ 低風險鎖尾模式", "🏆 資金回收率冠軍"]):
+        d = stats_tracker[m_key]
+        rate = (d["wins"] / d["tested"] * 100) if d["tested"] > 0 else 0.0
+        net_val = d["prize"] - d["cost"]
+        with col_box:
+            st.metric(
+                label=f"{m_key}（已測 {d['tested']} 期）",
+                value=f"命中率 {rate:.1f}% ({d['wins']}/{d['tested']})",
+                delta=f"累計淨損益 ${net_val:+,} 元",
+                delta_color="normal" if net_val >= 0 else "inverse"
+            )
+
+    st.markdown("#### 📋 逐期驗證明細（最近 15 筆）")
+    for html_card in rendered_items[:15]:
+        st.markdown(html_card, unsafe_allow_html=True)
 
     with st.expander("🗑️ 管理對獎紀錄（清空所有舊紀錄）"):
         confirm_clear = st.checkbox("我確定要永久清空 Google 試算表裡的所有對獎紀錄")
@@ -472,10 +520,10 @@ else:
                 st.rerun()
 
 # ==========================================
-# 6. 大數據資金回收率與風險對決成績單（100% 真實獎金計算）
+# 6. 歷史大數據資金回收率對決表 & 尾數遺漏圖
 # ==========================================
 st.divider()
-st.subheader(f"🏆 過去 {test_periods} 期各大策略「真實風險與獎金回收」對決表")
+st.subheader(f"🏆 過去 {test_periods} 期各大策略「歷史回測」對決表")
 report_data = []
 for k, name in strategies.items():
     plays = scores[k]["plays"]
@@ -496,50 +544,3 @@ st.table(report_data)
 
 st.subheader("📊 0~9「個位數（尾數）」當前連槓遺漏期數圖")
 st.bar_chart({f"尾數 {i}": tail_missing_dict[str(i)] for i in range(10)})
-
-# ==========================================
-# 7. 實戰逐期核對與低風險模擬實驗室
-# ==========================================
-st.divider()
-st.subheader("🔬 實戰逐期核對實驗室（驗證低風險鎖尾策略）")
-verify_n = st.slider("選擇要核對的最近真實開獎期數：", min_value=5, max_value=50, value=15, step=5)
-
-@st.cache_data(ttl=600)
-def run_tail_lab(data, verify_count):
-    t_len = len(data)
-    s_idx = max(60, t_len - verify_count)
-    logs = []
-    tot_cost, tot_prize, win_cnt = 0, 0, 0
-    for i in range(s_idx, t_len):
-        past_slice = data[max(0, i - 50) : i]
-        actual_num = data[i]
-        pred_list = generate_picks(past_slice, "low_risk_tail", count=2)
-        c = len(pred_list) * 25
-        tot_cost += c
-        p_money, hit_descs = 0, []
-        for p in pred_list:
-            _, prize, desc = evaluate_ticket(p, actual_num)
-            if prize > 0:
-                p_money += prize
-                hit_descs.append(desc)
-        if p_money > 0:
-            win_cnt += 1
-            tot_prize += p_money
-        logs.append({
-            "倒數期別": f"前 {t_len - i} 期",
-            "真實開獎": actual_num,
-            "鎖尾推薦 (2注 $50)": " 、 ".join(pred_list),
-            "真實獎金結算": f"💰 ${p_money:,} 元｜{', '.join(hit_descs)}" if p_money > 0 else "❌ 未中 ($0)"
-        })
-    return logs, tot_cost, tot_prize, win_cnt
-
-lab_logs, lab_cost, lab_prize, lab_wins = run_tail_lab(history_data, verify_n)
-lab_rate = (lab_wins / max(1, len(lab_logs))) * 100
-
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("有獎期數", f"{lab_wins} / {len(lab_logs)} 期")
-m2.metric("有獎命中率", f"{lab_rate:.1f}%")
-m3.metric("模擬累計獎金", f"${lab_prize:,} 元")
-m4.metric("模擬總成本", f"${lab_cost:,} 元", f"淨損益 ${lab_prize - lab_cost:+,}")
-
-st.table(list(reversed(lab_logs)))
