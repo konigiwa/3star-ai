@@ -15,7 +15,7 @@ st.title("🎯 3星彩 AI 大數據定位預測系統")
 st.caption("台彩 3 年累積大數據 • 百十個位獨立精算 • 獎金試算與雲端永久對獎")
 
 # ==========================================
-# 1. Google 試算表永久資料庫 & 舊期數不移除大數據爬蟲
+# 1. Google 試算表永久資料庫 & 舊期數不移除極速增量爬蟲
 # ==========================================
 def get_google_sheet():
     if "GCP_JSON" in os.environ:
@@ -55,7 +55,6 @@ def fetch_taiwan_lottery(months_to_fetch=36):
     api_url = part1 + part2 + part3
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 先讀取本地舊期數資料庫，永久保留不覆蓋移除
     existing_records = {}
     legacy_nums = []
     if os.path.exists("data.txt"):
@@ -71,15 +70,19 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                     if len(clean) == 3:
                         legacy_nums.append(clean)
 
+    actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
+    new_added_count = 0
+
     now = datetime.now()
     year, month = now.year, now.month
     progress_bar = st.progress(0)
     status_text = st.empty()
 
-    for idx in range(months_to_fetch):
+    for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在比對並累積 {month_str} 官方資料... ({idx+1}/{months_to_fetch} 個月)")
+        status_text.text(f"正在檢查 {month_str} 最新期數... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
+        hit_duplicate = False
         try:
             res = requests.get(api_url, params=params, headers=headers, timeout=10)
             results = res.json().get("content", {}).get("lotto3DRes", [])
@@ -87,11 +90,18 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                 period = str(item.get("period", "")).strip()
                 nums = item.get("drawNumberAppear", [])
                 if period and len(nums) == 3:
+                    if period in existing_records:
+                        hit_duplicate = True
+                        continue
                     existing_records[period] = "".join(str(n) for n in nums)
+                    new_added_count += 1
         except Exception:
             pass
         
-        progress_bar.progress((idx + 1) / months_to_fetch)
+        progress_bar.progress((idx + 1) / actual_months)
+        if len(existing_records) >= 500 and hit_duplicate:
+            break
+
         month -= 1
         if month == 0:
             month = 12
@@ -100,15 +110,18 @@ def fetch_taiwan_lottery(months_to_fetch=36):
     progress_bar.empty()
     status_text.empty()
 
-    if existing_records:
-        sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+    sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+    if new_added_count > 0:
         with open("data.txt", "w", encoding="utf-8") as f:
             for old_n in legacy_nums:
                 f.write(old_n + "\n")
             for p in sorted_periods:
                 f.write(f"{p}:{existing_records[p]}\n")
-        return [existing_records[p] for p in sorted_periods]
-    return legacy_nums
+        st.toast(f"⚡ 增量更新完成！新增了 {new_added_count} 期最新開獎資料！")
+    elif existing_records:
+        st.toast("✅ 目前已是最新期數，歷史資料無重複更動！")
+
+    return [existing_records[p] for p in sorted_periods] if existing_records else legacy_nums
 
 def load_data():
     if os.path.exists("data.txt"):
@@ -155,6 +168,18 @@ def get_missing_stats(data):
 missing_dict = get_missing_stats(history_data)
 max_missing_digit = max(missing_dict, key=missing_dict.get)
 last_draw = history_data[-1]
+
+@st.cache_data
+def get_valid_number_pool():
+    pool = []
+    for n in range(1000):
+        s = f"{n:03d}"
+        digits = [int(c) for c in s]
+        if len(set(digits)) == 3 and (10 <= sum(digits) <= 17) and (3 <= (max(digits) - min(digits)) <= 7):
+            pool.append(s)
+    return pool
+
+VALID_POOL = get_valid_number_pool()
 
 col1, col2, col3 = st.columns(3)
 col1.metric("累積大數據總期數", f"{len(history_data)} 期")
@@ -251,7 +276,6 @@ def check_win(picks, actual):
             c_win += 1
     return e_win, c_win
 
-# 計算單組號碼「位置對中幾碼」與「台彩獎金」（依現行每注25元規則）
 def evaluate_ticket(pred, actual):
     pos_matches = sum(1 for a, b in zip(pred, actual) if a == b)
     if pos_matches == 3:
@@ -411,48 +435,38 @@ def generate_tuned_picks(past_data, cfg, count=5):
         picks.add("".join(digits))
     return list(picks)
 
-best_cfg_name = None
-best_total_money = -1
-best_win_periods = 0
-best_verify_logs = []
+@st.cache_data(ttl=600)
+def run_verification_lab(data, verify_count):
+    best_name, best_money, best_wins, best_logs = None, -1, 0, []
+    t_len = len(data)
+    s_idx = max(60, t_len - verify_count)
 
-total_len = len(history_data)
-start_idx = max(60, total_len - verify_n)
+    for cfg_name, cfg in tuning_configs.items():
+        p_wins, t_money, logs = 0, 0, []
+        for i in range(s_idx, t_len):
+            past_slice = data[max(0, i - cfg["window"]) : i]
+            actual_num = data[i]
+            pred_list = generate_tuned_picks(past_slice, cfg, count=5)
+            p_money, hit_descs = 0, []
+            for p in pred_list:
+                _, prize, desc = evaluate_ticket(p, actual_num)
+                if prize > 0:
+                    p_money += prize
+                    hit_descs.append(desc)
+            if p_money > 0:
+                p_wins += 1
+                t_money += p_money
+            logs.append({
+                "倒數期別": f"前 {t_len - i} 期",
+                "真實開獎": actual_num,
+                "當時 AI 預測 (5組)": " 、 ".join(pred_list),
+                "命中碼數與獎金": f"💰 ${p_money:,} 元｜{', '.join(hit_descs)}" if p_money > 0 else "❌ 0碼 ($0)"
+            })
+        if t_money > best_money:
+            best_money, best_wins, best_name, best_logs = t_money, p_wins, cfg_name, logs
+    return best_name, best_money, best_wins, best_logs
 
-for cfg_name, cfg in tuning_configs.items():
-    period_wins = 0
-    total_money = 0
-    logs = []
-    for i in range(start_idx, total_len):
-        win_size = cfg["window"]
-        past_slice = history_data[max(0, i - win_size) : i]
-        actual_num = history_data[i]
-        pred_list = generate_tuned_picks(past_slice, cfg, count=5)
-        
-        period_money = 0
-        hit_descs = []
-        for p in pred_list:
-            _, prize, desc = evaluate_ticket(p, actual_num)
-            if prize > 0:
-                period_money += prize
-                hit_descs.append(desc)
-                
-        if period_money > 0:
-            period_wins += 1
-            total_money += period_money
-            
-        logs.append({
-            "倒數期別": f"前 {total_len - i} 期",
-            "真實開獎": actual_num,
-            "當時 AI 預測 (5組)": " 、 ".join(pred_list),
-            "命中碼數與獎金": f"💰 ${period_money:,} 元｜{', '.join(hit_descs)}" if period_money > 0 else "❌ 0碼 ($0)"
-        })
-        
-    if total_money > best_total_money:
-        best_total_money = total_money
-        best_win_periods = period_wins
-        best_cfg_name = cfg_name
-        best_verify_logs = logs
+best_cfg_name, best_total_money, best_win_periods, best_verify_logs = run_verification_lab(history_data, verify_n)
 
 actual_tested = len(best_verify_logs)
 hit_rate = (best_win_periods / actual_tested) * 100 if actual_tested > 0 else 0
