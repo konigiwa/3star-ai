@@ -1,4 +1,5 @@
 import streamlit as st
+import urllib3
 import requests
 import os
 import re
@@ -62,15 +63,11 @@ def clear_records():
         st.error(f"清空紀錄失敗：{e}")
     return False
 
-def fetch_taiwan_lottery(months_to_fetch=36):
-    part1 = "https://" + "api."
-    part2 = "taiwanlottery" + ".com/"
-    part3 = "TLCAPIWeB/Lottery/" + "3DResult"
-    api_url = part1 + part2 + part3
-    headers = {"User-Agent": "Mozilla/5.0"}
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    # 只讀取帶有「期號:號碼」的精準紀錄，徹底排除早期無期號重複舊檔
+def fetch_taiwan_lottery(months_to_fetch=36):
     existing_records = {}
+    legacy_nums = []
     if os.path.exists("data.txt"):
         with open("data.txt", "r", encoding="utf-8") as f:
             for line in f:
@@ -79,10 +76,26 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                     p, n = line.split(":", 1)
                     if len(n) == 3 and n.isdigit():
                         existing_records[p] = n
+                else:
+                    clean = re.sub(r'\D', '', line)
+                    if len(clean) == 3:
+                        legacy_nums.append(clean)
 
-    # 已有超過 500 期時只檢查最近 2 個月（不提早 break，確保抓到最新一期）
+    # 通道 A：嘗試連線台彩官方 API（加上完整瀏覽器標頭）
+    part1 = "https://" + "api."
+    part2 = "taiwanlottery" + ".com/"
+    part3 = "TLCAPIWeB/Lottery/" + "3DResult"
+    api_url = part1 + part2 + part3
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www." + "://taiwanlottery.com",
+        "Origin": "https://www." + "taiwanlottery.com"
+    }
+
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_added_count = 0
+    api_blocked = False
 
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
@@ -92,26 +105,66 @@ def fetch_taiwan_lottery(months_to_fetch=36):
 
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在連線台彩檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
+        status_text.text(f"正在連線檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
-            res = requests.get(api_url, params=params, headers=headers, timeout=10)
-            results = res.json().get("content", {}).get("lotto3DRes", [])
-            for item in results:
-                period = str(item.get("period", "")).strip()
-                nums = item.get("drawNumberAppear", [])
-                if period and len(nums) == 3:
-                    if period not in existing_records:
-                        new_added_count += 1
-                    existing_records[period] = "".join(str(n) for n in nums)
-        except Exception as e:
-            st.warning(f"⚠️ {month_str} 連線異常：{e}")
+            res = requests.get(api_url, params=params, headers=headers, timeout=8)
+            if res.status_code == 200 and res.text.strip():
+                results = res.json().get("content", {}).get("lotto3DRes", [])
+                for item in results:
+                    period = str(item.get("period", "")).strip()
+                    nums = item.get("drawNumberAppear", [])
+                    if period and len(nums) == 3:
+                        if period not in existing_records:
+                            new_added_count += 1
+                        existing_records[period] = "".join(str(n) for n in nums)
+            else:
+                api_blocked = True
+                break
+        except Exception:
+            api_blocked = True
+            break
         
         progress_bar.progress((idx + 1) / actual_months)
         month -= 1
         if month == 0:
             month = 12
             year -= 1
+
+    # 通道 B：若雲端海外 IP 被台彩官方擋住，自動切換至不擋海外 IP 的備援開獎網抓取最新期數
+    if api_blocked:
+        status_text.text("🌐 偵測到海外雲端 IP 限制，自動切換至備援開獎資料庫同步...")
+        try:
+            b_part1 = "https://www." + "pilio.idv.tw/"
+            b_part2 = "lto3d/" + "list.asp"
+            backup_url = b_part1 + b_part2
+            res_b = requests.get(backup_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
+            res_b.encoding = "big5"
+            rows = re.findall(r'(\d{2}/\d{2}).*?(\d{3})\.\.', res_b.text, re.S)
+            if not rows:
+                clean_text = re.sub(r'<[^>]+>', ' ', res_b.text)
+                rows = re.findall(r'(\d{2}/\d{2})\s+\d{2}\([一二三四五六日]\)\s+(\d{3})', clean_text)
+
+            if rows:
+                web_nums = [r[1] for r in reversed(rows)]
+                base_list = [existing_records[p] for p in sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)] if existing_records else legacy_nums
+                
+                for num_3d in web_nums[-10:]:
+                    if not base_list or num_3d != base_list[-1]:
+                        if num_3d not in base_list[-2:]:
+                            base_list.append(num_3d)
+                            new_added_count += 1
+                
+                with open("data.txt", "w", encoding="utf-8") as f:
+                    for n in base_list:
+                        f.write(n + "\n")
+                progress_bar.empty()
+                status_text.empty()
+                if new_added_count > 0:
+                    st.toast(f"⚡ 備援通道同步成功！新增 {new_added_count} 期最新號碼（最新：{base_list[-1]}）")
+                return base_list, f"備援網最新：{base_list[-1]}"
+        except Exception as e:
+            st.warning(f"⚠️ 備援通道讀取異常：{e}")
 
     progress_bar.empty()
     status_text.empty()
@@ -123,9 +176,10 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                 f.write(f"{p}:{existing_records[p]}\n")
         if new_added_count > 0:
             st.toast(f"⚡ 成功抓到 {new_added_count} 期最新開獎資料！")
+        latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
+        return [existing_records[p] for p in sorted_periods], latest_info
 
-    latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}" if sorted_periods else ""
-    return [existing_records[p] for p in sorted_periods], latest_info
+    return legacy_nums, f"本地最新：{legacy_nums[-1]}" if legacy_nums else ""
 
 def load_data():
     if os.path.exists("data.txt"):
@@ -144,11 +198,11 @@ def load_data():
         return nums
     return []
 
-if st.button("🔄 連線台彩累積更新（台灣時間精準同步）", use_container_width=True) or not os.path.exists("data.txt"):
+if st.button("🔄 連線台彩累積更新（雙通道防封鎖同步）", use_container_width=True) or not os.path.exists("data.txt"):
     updated, latest_tag = fetch_taiwan_lottery(36)
     if updated:
         st.cache_data.clear()
-        st.success(f"更新完成！資料庫共累積 {len(updated)} 期（API 最新紀錄：{latest_tag}）")
+        st.success(f"更新完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
 
 history_data = load_data()
 if len(history_data) < 60:
