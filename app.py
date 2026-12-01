@@ -1,4 +1,5 @@
 import streamlit as st
+import requests
 from curl_cffi import requests as cffi_requests
 import os
 import re
@@ -124,22 +125,21 @@ def fetch_taiwan_lottery(months_to_fetch=36):
             month = 12
             year -= 1
 
-    # 第二層：若雲端海外 IP 無法直連台彩，改用 Chrome 模擬抓取不擋海外 IP 的樂透開獎網（pilio）
+        # 第二層：若雲端海外 IP 無法直連台彩，改用標準 requests 抓取 pilio 開獎網（不擋海外 IP）
     if not official_ok:
         status_text.text("🌐 雲端自動切換至全球可存取開獎網（pilio）同步最新期數...")
         try:
             u_pilio = "https://" + "www." + "pilio.idv.tw/" + "lto3d/drawlist.asp"
-            r_p = cffi_requests.get(u_pilio, impersonate="chrome", timeout=12)
-            r_p.encoding = "big5"
+            r_p = requests.get(u_pilio, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+            r_p.encoding = "utf-8"
             plain_p = re.sub(r'<[^>]+>', ' ', r_p.text)
             plain_p = re.sub(r'\s+', ' ', plain_p)
-            # 匹配格式如：2026_12/01 (二) 095 或 2026_11/30 (一) 778
+            # 匹配格式如：2026_12/01 (二) 095
             found_pairs = re.findall(r'20\d{2}_\d{2}/\d{2}\s*\([一二三四五六日]\)\s*(\d{3})', plain_p)
             if not found_pairs:
                 found_pairs = re.findall(r'\b\d{2}/\d{2}\b[^0-9]{1,12}(\d{3})\b', plain_p)
             
             if found_pairs:
-                # 網頁是由新到舊排列，反轉為由舊到新，依序補上遞增期號
                 max_p = max([int(k) for k in existing_records.keys() if k.isdigit()])
                 latest_web = list(reversed(found_pairs[:10]))
                 existing_vals = list(existing_records.values())
@@ -149,8 +149,8 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                         existing_records[str(max_p)] = num_3d
                         existing_vals.append(num_3d)
                         new_added_count += 1
-        except Exception:
-            pass
+        except Exception as e:
+            st.warning(f"⚠️ 備援網讀取異常：{e}")
 
     progress_bar.empty()
     status_text.empty()
