@@ -125,22 +125,20 @@ def fetch_taiwan_lottery(months_to_fetch=36):
             month = 12
             year -= 1
 
-        # 第二層：若雲端海外 IP 無法直連台彩，改用標準 requests 抓取 pilio 開獎網（不擋海外 IP）
+    # 第二層：若雲端海外 IP 無法直連台彩，改用標準 requests 抓取 pilio 開獎網
     if not official_ok:
-        status_text.text("🌐 雲端自動切換至全球可存取開獎網（pilio）同步最新期數...")
+        status_text.text("🌐 雲端自動切換至全球可存取開獎網同步最新期數...")
         try:
-            u_pilio = "https://" + "www." + "pilio.idv.tw/" + "lto3d/drawlist.asp"
+            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/drawlist.asp"
             r_p = requests.get(u_pilio, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
             r_p.encoding = "utf-8"
+            # 直接從 HTML 表格中抓取所有「期別/日期 + 3星彩開獎號碼」
             plain_p = re.sub(r'<[^>]+>', ' ', r_p.text)
             plain_p = re.sub(r'\s+', ' ', plain_p)
-            # 匹配格式如：2026_12/01 (二) 095
-            found_pairs = re.findall(r'20\d{2}_\d{2}/\d{2}\s*\([一二三四五六日]\)\s*(\d{3})', plain_p)
-            if not found_pairs:
-                found_pairs = re.findall(r'\b\d{2}/\d{2}\b[^0-9]{1,12}(\d{3})\b', plain_p)
+            found_pairs = re.findall(r'\d{2}/\d{2}\s*\([一二三四五六日]\)\s*(\d{3})', plain_p)
             
             if found_pairs:
-                max_p = max([int(k) for k in existing_records.keys() if k.isdigit()])
+                max_p = max([int(k) for k in existing_records.keys() if k.isdigit()] )
                 latest_web = list(reversed(found_pairs[:10]))
                 existing_vals = list(existing_records.values())
                 for num_3d in latest_web:
