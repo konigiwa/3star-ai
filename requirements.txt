@@ -1,4 +1,5 @@
 streamlit
 requests
+curl_cffi
 gspread
 google-auth
