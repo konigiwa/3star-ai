@@ -89,7 +89,7 @@ def fetch_taiwan_lottery(months_to_fetch=36):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
-        "Referer": "https://www." + "://taiwanlottery.com",
+        "Referer": "https://www.taiwanlottery.com/",
         "Origin": "https://www." + "taiwanlottery.com"
     }
 
@@ -131,40 +131,57 @@ def fetch_taiwan_lottery(months_to_fetch=36):
             month = 12
             year -= 1
 
-    # 通道 B：若雲端海外 IP 被台彩官方擋住，自動切換至不擋海外 IP 的備援開獎網抓取最新期數
+    # 通道 B：若雲端海外 IP 被台彩官方擋住，自動切換至不擋海外 IP 的備援開獎資料庫
     if api_blocked:
-        status_text.text("🌐 偵測到海外雲端 IP 限制，自動切換至備援開獎資料庫同步...")
+        status_text.text("🌐 偵測到海外雲端 IP 限制，正在從備援開獎資料庫同步...")
+        web_nums = []
+        
+        # 備援來源 1：pilio 樂透統計網（直接清除所有 HTML 標籤後抓「日期 + 3位數」）
         try:
-            b_part1 = "https://www." + "pilio.idv.tw/"
-            b_part2 = "lto3d/" + "list.asp"
-            backup_url = b_part1 + b_part2
-            res_b = requests.get(backup_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
-            res_b.encoding = "big5"
-            rows = re.findall(r'(\d{2}/\d{2}).*?(\d{3})\.\.', res_b.text, re.S)
-            if not rows:
-                clean_text = re.sub(r'<[^>]+>', ' ', res_b.text)
-                rows = re.findall(r'(\d{2}/\d{2})\s+\d{2}\([一二三四五六日]\)\s+(\d{3})', clean_text)
+            u1 = "https://www." + "pilio.idv.tw/" + "lto3d/list.asp"
+            r1 = requests.get(u1, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
+            r1.encoding = "big5"
+            plain1 = re.sub(r'<[^>]+>', ' ', r1.text)
+            plain1 = re.sub(r'\s+', ' ', plain1)
+            # 尋找格式如「12/01 26(二) 095」或「12/01 ... 095..」
+            matches1 = re.findall(r'\b\d{2}/\d{2}\b[^0-9]{1,15}(\d{3})\b', plain1)
+            if matches1:
+                web_nums = list(reversed(matches1))
+        except Exception:
+            pass
 
-            if rows:
-                web_nums = [r[1] for r in reversed(rows)]
-                base_list = [existing_records[p] for p in sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)] if existing_records else legacy_nums
-                
-                for num_3d in web_nums[-10:]:
-                    if not base_list or num_3d != base_list[-1]:
-                        if num_3d not in base_list[-2:]:
-                            base_list.append(num_3d)
-                            new_added_count += 1
-                
-                with open("data.txt", "w", encoding="utf-8") as f:
-                    for n in base_list:
-                        f.write(n + "\n")
-                progress_bar.empty()
-                status_text.empty()
-                if new_added_count > 0:
-                    st.toast(f"⚡ 備援通道同步成功！新增 {new_added_count} 期最新號碼（最新：{base_list[-1]}）")
-                return base_list, f"備援網最新：{base_list[-1]}"
-        except Exception as e:
-            st.warning(f"⚠️ 備援通道讀取異常：{e}")
+        # 備援來源 2：若來源 1 格式不符，自動切換至 539/3星彩即時開獎網
+        if not web_nums:
+            try:
+                u2 = "https://www.lotto-8.com/listlto3d.asp"
+                r2 = requests.get(u2, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
+                r2.encoding = "utf-8"
+                plain2 = re.sub(r'<[^>]+>', ' ', r2.text)
+                plain2 = re.sub(r'\s+', ' ', plain2)
+                matches2 = re.findall(r'\b202\d/\d{2}/\d{2}\b[^0-9]{1,15}(\d{3})\b', plain2)
+                if matches2:
+                    web_nums = list(reversed(matches2))
+            except Exception:
+                pass
+
+        if web_nums:
+            base_list = [existing_records[p] for p in sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)] if existing_records else legacy_nums
+            for num_3d in web_nums[-10:]:
+                if not base_list or num_3d != base_list[-1]:
+                    if num_3d not in base_list[-2:]:
+                        base_list.append(num_3d)
+                        new_added_count += 1
+            
+            with open("data.txt", "w", encoding="utf-8") as f:
+                for n in base_list:
+                    f.write(n + "\n")
+            progress_bar.empty()
+            status_text.empty()
+            if new_added_count > 0:
+                st.toast(f"⚡ 備援通道同步成功！新增 {new_added_count} 期最新號碼（最新：{base_list[-1]}）")
+            return base_list, f"備援網最新：{base_list[-1]}"
+        else:
+            st.warning("⚠️ 備援開獎網暫時無回應，目前顯示本地最新紀錄")
 
     progress_bar.empty()
     status_text.empty()
