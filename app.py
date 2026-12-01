@@ -1,5 +1,4 @@
 import streamlit as st
-import urllib3
 import requests
 import os
 import re
@@ -13,18 +12,20 @@ from collections import Counter
 st.set_page_config(page_title="3星彩 AI 雙模式實戰驗證系統", page_icon="🎯", layout="centered")
 
 st.title("🎯 3星彩 AI 雙模式實戰驗證系統")
-st.caption("低風險鎖尾 vs 資金回收冠軍 • 未來期數真實命中率追蹤 • 中獎紅底醒目標示")
+st.caption("台灣 IP 直連台彩官方 • 雙模式未來期數真實命中率追蹤 • 中獎紅底醒目標示")
 
 # ==========================================
-# 1. Google 試算表永久資料庫 & 台灣時區精準爬蟲
+# 1. Google 試算表永久資料庫（支援本機 gcp_key.json）& 台灣 IP 直連爬蟲
 # ==========================================
 def get_google_sheet():
+    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    if os.path.exists("gcp_key.json"):
+        creds = Credentials.from_service_account_file("gcp_key.json", scopes=scopes)
+        return gspread.authorize(creds).open("3star_records").sheet1
     if "GCP_JSON" in os.environ:
         creds_dict = json.loads(os.environ["GCP_JSON"])
-        scopes = ["https://www.googleapis." + "com/auth/spreadsheets", "https://www.googleapis." + "com/auth/drive"]
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-        client = gspread.authorize(creds)
-        return client.open("3star_records").sheet1
+        return gspread.authorize(creds).open("3star_records").sheet1
     return None
 
 def load_records():
@@ -63,11 +64,14 @@ def clear_records():
         st.error(f"清空紀錄失敗：{e}")
     return False
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
 def fetch_taiwan_lottery(months_to_fetch=36):
+    part1 = "https://" + "api."
+    part2 = "taiwanlottery" + ".com/"
+    part3 = "TLCAPIWeB/Lottery/" + "3DResult"
+    api_url = part1 + part2 + part3
+    headers = {"User-Agent": "Mozilla/5.0"}
+
     existing_records = {}
-    legacy_nums = []
     if os.path.exists("data.txt"):
         with open("data.txt", "r", encoding="utf-8") as f:
             for line in f:
@@ -76,26 +80,9 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                     p, n = line.split(":", 1)
                     if len(n) == 3 and n.isdigit():
                         existing_records[p] = n
-                else:
-                    clean = re.sub(r'\D', '', line)
-                    if len(clean) == 3:
-                        legacy_nums.append(clean)
-
-    # 通道 A：嘗試連線台彩官方 API（加上完整瀏覽器標頭）
-    part1 = "https://" + "api."
-    part2 = "taiwanlottery" + ".com/"
-    part3 = "TLCAPIWeB/Lottery/" + "3DResult"
-    api_url = part1 + part2 + part3
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": "https://www.taiwanlottery.com/",
-        "Origin": "https://www." + "taiwanlottery.com"
-    }
 
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_added_count = 0
-    api_blocked = False
 
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
@@ -105,83 +92,26 @@ def fetch_taiwan_lottery(months_to_fetch=36):
 
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在連線檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
+        status_text.text(f"正在直連台彩檢查 {month_str}... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
-            res = requests.get(api_url, params=params, headers=headers, timeout=8)
-            if res.status_code == 200 and res.text.strip():
-                results = res.json().get("content", {}).get("lotto3DRes", [])
-                for item in results:
-                    period = str(item.get("period", "")).strip()
-                    nums = item.get("drawNumberAppear", [])
-                    if period and len(nums) == 3:
-                        if period not in existing_records:
-                            new_added_count += 1
-                        existing_records[period] = "".join(str(n) for n in nums)
-            else:
-                api_blocked = True
-                break
-        except Exception:
-            api_blocked = True
-            break
+            res = requests.get(api_url, params=params, headers=headers, timeout=10)
+            results = res.json().get("content", {}).get("lotto3DRes", [])
+            for item in results:
+                period = str(item.get("period", "")).strip()
+                nums = item.get("drawNumberAppear", [])
+                if period and len(nums) == 3:
+                    if period not in existing_records:
+                        new_added_count += 1
+                    existing_records[period] = "".join(str(n) for n in nums)
+        except Exception as e:
+            st.warning(f"⚠️ {month_str} 連線異常：{e}")
         
         progress_bar.progress((idx + 1) / actual_months)
         month -= 1
         if month == 0:
             month = 12
             year -= 1
-
-    # 通道 B：若雲端海外 IP 被台彩官方擋住，自動切換至不擋海外 IP 的備援開獎資料庫
-    if api_blocked:
-        status_text.text("🌐 偵測到海外雲端 IP 限制，正在從備援開獎資料庫同步...")
-        web_nums = []
-        
-        # 備援來源 1：pilio 樂透統計網（直接清除所有 HTML 標籤後抓「日期 + 3位數」）
-        try:
-            u1 = "https://www." + "pilio.idv.tw/" + "lto3d/list.asp"
-            r1 = requests.get(u1, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
-            r1.encoding = "big5"
-            plain1 = re.sub(r'<[^>]+>', ' ', r1.text)
-            plain1 = re.sub(r'\s+', ' ', plain1)
-            # 尋找格式如「12/01 26(二) 095」或「12/01 ... 095..」
-            matches1 = re.findall(r'\b\d{2}/\d{2}\b[^0-9]{1,15}(\d{3})\b', plain1)
-            if matches1:
-                web_nums = list(reversed(matches1))
-        except Exception:
-            pass
-
-        # 備援來源 2：若來源 1 格式不符，自動切換至 539/3星彩即時開獎網
-        if not web_nums:
-            try:
-                u2 = "https://www.lotto-8.com/listlto3d.asp"
-                r2 = requests.get(u2, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False)
-                r2.encoding = "utf-8"
-                plain2 = re.sub(r'<[^>]+>', ' ', r2.text)
-                plain2 = re.sub(r'\s+', ' ', plain2)
-                matches2 = re.findall(r'\b202\d/\d{2}/\d{2}\b[^0-9]{1,15}(\d{3})\b', plain2)
-                if matches2:
-                    web_nums = list(reversed(matches2))
-            except Exception:
-                pass
-
-        if web_nums:
-            base_list = [existing_records[p] for p in sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)] if existing_records else legacy_nums
-            for num_3d in web_nums[-10:]:
-                if not base_list or num_3d != base_list[-1]:
-                    if num_3d not in base_list[-2:]:
-                        base_list.append(num_3d)
-                        new_added_count += 1
-            
-            with open("data.txt", "w", encoding="utf-8") as f:
-                for n in base_list:
-                    f.write(n + "\n")
-            progress_bar.empty()
-            status_text.empty()
-            if new_added_count > 0:
-                st.toast(f"⚡ 備援通道同步成功！新增 {new_added_count} 期最新號碼（最新：{base_list[-1]}）")
-            return base_list, f"備援網最新：{base_list[-1]}"
-        else:
-            st.warning("⚠️ 備援開獎網暫時無回應，目前顯示本地最新紀錄")
 
     progress_bar.empty()
     status_text.empty()
@@ -192,11 +122,11 @@ def fetch_taiwan_lottery(months_to_fetch=36):
             for p in sorted_periods:
                 f.write(f"{p}:{existing_records[p]}\n")
         if new_added_count > 0:
-            st.toast(f"⚡ 成功抓到 {new_added_count} 期最新開獎資料！")
+            st.toast(f"⚡ 同步成功！新增 {new_added_count} 期最新開獎資料！")
         latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
         return [existing_records[p] for p in sorted_periods], latest_info
 
-    return legacy_nums, f"本地最新：{legacy_nums[-1]}" if legacy_nums else ""
+    return [], ""
 
 def load_data():
     if os.path.exists("data.txt"):
@@ -215,7 +145,7 @@ def load_data():
         return nums
     return []
 
-if st.button("🔄 連線台彩累積更新（雙通道防封鎖同步）", use_container_width=True) or not os.path.exists("data.txt"):
+if st.button("🔄 連線台彩累積更新（台灣 IP 直連同步）", use_container_width=True) or not os.path.exists("data.txt"):
     updated, latest_tag = fetch_taiwan_lottery(36)
     if updated:
         st.cache_data.clear()
@@ -225,7 +155,6 @@ history_data = load_data()
 if len(history_data) < 60:
     st.warning("目前資料不足，請點擊上方按鈕抓取台彩歷史資料！")
     st.stop()
-
 # ==========================================
 # 2. 計算專業指標、頂部看板 & 🚦 進場紅綠燈偵測
 # ==========================================
@@ -248,7 +177,7 @@ def get_tail_missing(data):
         count = 0
         for num in reversed(data):
             if num[2] == d_str:
-               break
+                break
             count += 1
         tail_miss[d_str] = count
     return tail_miss
@@ -481,7 +410,7 @@ else:
     cols = st.columns(len(picks_to_show))
     for idx, num in enumerate(picks_to_show):
         with cols[idx]:
-            st.metric(label=f"第 {idx+1} 注 ($25)", value=num, delta=f"鎖定尾數 {num[2]}", delta_color="off")
+            st.metric(label=f"第 {idx+1} 注 ($25)", value=num, delta=f"鎖定尾數 {num}", delta_color="off")
 
     st.caption(f"💡 目前模式：**{short_mode_name}** ｜ 共 **{len(picks_to_show)} 注**，模擬單期成本 **${len(picks_to_show)*25} 元**。")
 
@@ -499,7 +428,6 @@ saved_records = load_records()
 if not saved_records:
     st.caption("目前雲端尚無驗證紀錄。建議兩種模式各按一次「📌 儲存」同步追蹤未來每一期的真實命中率！")
 else:
-    # 統計兩種模式在「已開獎的未來期數」中之真實命中率與損益
     stats_tracker = {
         "🛡️ 低風險鎖尾模式": {"tested": 0, "wins": 0, "cost": 0, "prize": 0},
         "🏆 資金回收率冠軍": {"tested": 0, "wins": 0, "cost": 0, "prize": 0}
@@ -517,14 +445,12 @@ else:
         time_str = rec.get("time", "")
 
         if after_draw == last_draw:
-            # 尚未開獎（等待下一期）
             rendered_items.append(
                 f"<div style='padding:10px; border-radius:8px; border:1px solid #ddd; margin-bottom:8px;'>"
                 f"⏳ <b>[{rec_mode}]</b> {time_str} ｜ 號碼：<code>{' 、 '.join(my_nums)}</code> ｜ "
                 f"等待下一期開獎（依據 <code>{after_draw}</code> 期後預測｜成本 ${cost}）</div>"
             )
         else:
-            # 已開獎，計入未來期數驗證統計
             stats_tracker[rec_mode]["tested"] += 1
             stats_tracker[rec_mode]["cost"] += cost
 
@@ -540,7 +466,6 @@ else:
             if total_prize > 0:
                 stats_tracker[rec_mode]["wins"] += 1
                 stats_tracker[rec_mode]["prize"] += total_prize
-                # 中獎使用醒目紅底框標示，並清楚註記中哪個模式與號碼！
                 rendered_items.append(
                     f"<div style='background-color:#FFEBEB; color:#A80000; padding:12px; border-radius:8px; border:2px solid #FF4B4B; margin-bottom:10px;'>"
                     f"🎉 <b>【當期中獎｜{rec_mode}】</b>（{time_str}）<br>"
@@ -554,7 +479,6 @@ else:
                     f"未中獎（開出 <code>{last_draw}</code>｜淨損益 -${cost}）</div>"
                 )
 
-    # 顯示雙模式未來期數真實命中率對比看板
     st.markdown("#### 📊 雙模式「未來期數」真實命中率累積統計")
     c_m1, c_m2 = st.columns(2)
     for col_box, m_key in zip([c_m1, c_m2], ["🛡️ 低風險鎖尾模式", "🏆 資金回收率冠軍"]):
