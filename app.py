@@ -4,18 +4,51 @@ import os
 import re
 import json
 import random
+import gspread
+from google.oauth2.service_account import Credentials
 from datetime import datetime
 from collections import Counter
 
-st.set_page_config(page_title="3星彩 AI 專業預測系統", page_icon="🎯", layout="centered")
+st.set_page_config(page_title="3星彩 AI 大數據預測系統", page_icon="🎯", layout="centered")
 
-st.title("🎯 3星彩 AI 專業多維度預測系統")
-st.caption("台彩官方 API • 跨度/重碼/遺漏過濾 • 殺號與自動對獎系統")
+st.title("🎯 3星彩 AI 大數據定位預測系統")
+st.caption("台彩官方 3 年大數據 • 百十個位獨立精算 • 雲端永久對獎系統")
 
 # ==========================================
-# 1. 資料讀寫模組（開獎歷史 + 對獎紀錄本）
+# 1. Google 試算表永久資料庫 & 台彩大數據爬蟲
 # ==========================================
-def fetch_taiwan_lottery():
+def get_google_sheet():
+    if "GCP_JSON" in os.environ:
+        creds_dict = json.loads(os.environ["GCP_JSON"])
+        scopes = ["https://googleapis.com", "https://googleapis.com"]
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        client = gspread.authorize(creds)
+        return client.open("3star_records").sheet1
+    return None
+
+def load_records():
+    try:
+        sheet = get_google_sheet()
+        if sheet:
+            rows = sheet.get_all_records()
+            return list(reversed(rows))
+    except Exception:
+        pass
+    return []
+
+def save_record(target_after_draw, picks):
+    try:
+        sheet = get_google_sheet()
+        if sheet:
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+            picks_str = " 、 ".join(picks)
+            sheet.append_row([now_str, str(target_after_draw), picks_str])
+            return True
+    except Exception as e:
+        st.error(f"雲端存檔失敗：{e}")
+    return False
+
+def fetch_taiwan_lottery(months_to_fetch=36):
     part1 = "https://" + "api."
     part2 = "taiwanlottery" + ".com/"
     part3 = "TLCAPIWeB/Lottery/" + "3DResult"
@@ -25,9 +58,13 @@ def fetch_taiwan_lottery():
     all_numbers = []
     now = datetime.now()
     year, month = now.year, now.month
+    
+    progress_bar = st.progress(0)
+    status_text = st.empty()
 
-    for _ in range(12):
+    for idx in range(months_to_fetch):
         month_str = f"{year}-{month:02d}"
+        status_text.text(f"正在抓取 {month_str} 官方開獎資料... ({idx+1}/{months_to_fetch} 個月)")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
             res = requests.get(api_url, params=params, headers=headers, timeout=10)
@@ -37,10 +74,15 @@ def fetch_taiwan_lottery():
             all_numbers = month_nums + all_numbers
         except Exception:
             pass
+        
+        progress_bar.progress((idx + 1) / months_to_fetch)
         month -= 1
         if month == 0:
             month = 12
             year -= 1
+
+    progress_bar.empty()
+    status_text.empty()
 
     if all_numbers:
         with open("data.txt", "w", encoding="utf-8") as f:
@@ -54,35 +96,17 @@ def load_data():
             return [re.sub(r'\D', '', line)[-3:] for line in f if len(re.sub(r'\D', '', line)) >= 3]
     return []
 
-# 讀寫對獎紀錄本 (records.json)
-def load_records():
-    if os.path.exists("records.json"):
-        with open("records.json", "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
-
-def save_record(target_after_draw, picks):
-    records = load_records()
-    records.insert(0, {
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "after_draw": target_after_draw,
-        "picks": picks
-    })
-    with open("records.json", "w", encoding="utf-8") as f:
-        json.dump(records[:20], f, ensure_ascii=False, indent=2)  # 最多保留最近20筆
-
-# 頂部更新按鈕（若雲端首次啟動無資料也會自動抓取）
-if st.button("🔄 立即連線台彩更新最新開獎號碼", use_container_width=True) or not os.path.exists("data.txt"):
-    with st.spinner("正在連線台灣彩券官方資料庫..."):
-        updated = fetch_taiwan_lottery()
-        if updated:
-            st.success(f"更新成功！共載入 {len(updated)} 期真實開獎資料（最新一期：{updated[-1]}）")
+# 頂部更新按鈕（預設抓取 36 個月約 900+ 期大數據）
+if st.button("🔄 連線台彩更新最新開獎（抓取近 3 年大數據）", use_container_width=True) or not os.path.exists("data.txt"):
+    updated = fetch_taiwan_lottery(36)
+    if updated:
+        st.cache_data.clear()
+        st.success(f"更新成功！共載入 {len(updated)} 期真實開獎大數據（最新一期：{updated[-1]}）")
 
 history_data = load_data()
 if len(history_data) < 60:
     st.warning("目前資料不足，請點擊上方按鈕抓取台彩歷史資料！")
     st.stop()
-
 # ==========================================
 # 2. 計算專業指標與頂部看板
 # ==========================================
@@ -103,12 +127,12 @@ max_missing_digit = max(missing_dict, key=missing_dict.get)
 last_draw = history_data[-1]
 
 col1, col2, col3 = st.columns(3)
-col1.metric("資料庫總期數", f"{len(history_data)} 期")
+col1.metric("大數據總期數", f"{len(history_data)} 期")
 col2.metric("最新開獎號碼", last_draw)
 col3.metric("最久未開極限冷號", f"數字 {max_missing_digit}", f"已連槓 {missing_dict[max_missing_digit]} 期", delta_color="inverse")
 
 # ==========================================
-# 3. 選號與回測引擎（支援自訂殺號）
+# 3. 五大策略選號引擎（新增百、十、個位獨立定位精算）
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
     if kill_digits is None:
@@ -122,32 +146,52 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
         d = int(ch)
         related_digits.update([str(d), str((d + 1) % 10), str((d - 1) % 10)])
 
-    weights = []
-    max_c = max(counts.values()) if counts else 1
-    for i in range(10):
-        d_str = str(i)
-        if d_str in kill_digits:
-            weights.append(0)  # 被殺掉的數字權重設為 0（絕對不會選出）
-            continue
-        c = counts.get(d_str, 0)
-        m = missing[d_str]
-        if strategy == "pro_combo":
-            weights.append((m * 1.5) + c + 1)
-        elif strategy == "hot":
-            weights.append(c + 1)
-        elif strategy == "cold":
-            weights.append((max_c - c) + 1)
-        else:
-            weights.append(1)
-
-    if sum(weights) == 0:
-        return []
+    pos_weights = [[], [], []]
+    if strategy == "pos_exact":
+        for pos in range(3):
+            pos_chars = [num[pos] for num in past_data]
+            pos_counts = Counter(pos_chars)
+            for i in range(10):
+                d_str = str(i)
+                if d_str in kill_digits:
+                    pos_weights[pos].append(0)
+                else:
+                    pos_weights[pos].append(pos_counts.get(d_str, 0) + (missing[d_str] * 0.8) + 1)
+        if any(sum(w) == 0 for w in pos_weights):
+            return []
+    else:
+        weights = []
+        max_c = max(counts.values()) if counts else 1
+        for i in range(10):
+            d_str = str(i)
+            if d_str in kill_digits:
+                weights.append(0)
+                continue
+            c = counts.get(d_str, 0)
+            m = missing[d_str]
+            if strategy == "pro_combo":
+                weights.append((m * 1.5) + c + 1)
+            elif strategy == "hot":
+                weights.append(c + 1)
+            elif strategy == "cold":
+                weights.append((max_c - c) + 1)
+            else:
+                weights.append(1)
+        if sum(weights) == 0:
+            return []
 
     picks = set()
     attempts = 0
     while len(picks) < count and attempts < 3000:
         attempts += 1
-        digits = random.choices("0123456789", weights=weights, k=3)
+        if strategy == "pos_exact":
+            d1 = random.choices("0123456789", weights=pos_weights[0], k=1)[0]
+            d2 = random.choices("0123456789", weights=pos_weights[1], k=1)[0]
+            d3 = random.choices("0123456789", weights=pos_weights[2], k=1)[0]
+            digits = [d1, d2, d3]
+        else:
+            digits = random.choices("0123456789", weights=weights, k=3)
+
         num_str = "".join(digits)
         int_digits = [int(d) for d in digits]
         digit_sum = sum(int_digits)
@@ -160,7 +204,7 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
                 continue
             if not (3 <= span <= 7):
                 continue
-            if strategy == "pro_combo":
+            if strategy in ["pro_combo", "pos_exact"]:
                 if not any(d in related_digits for d in digits):
                     continue
 
@@ -177,14 +221,14 @@ def check_win(picks, actual):
             c_win += 1
     return e_win, c_win
 
-# 快取回測結果，讓網頁操作更流暢
 @st.cache_data(ttl=600)
 def run_backtest(data):
     strategies = {
         "random":    "🎲 純隨機對照組",
         "hot":       "🔥 熱門追隨 + 跨度過濾",
         "cold":      "❄️ 冷門反彈 + 跨度過濾",
-        "pro_combo": "💎 高手綜合派 (跨度+重碼鄰號+遺漏)"
+        "pro_combo": "💎 高手綜合派 (整體遺漏+重碼)",
+        "pos_exact": "🎯 定位獨立精算派 (百十個位分開算)"
     }
     scores = {k: {"exact": 0, "combo": 0, "weighted_score": 0} for k in strategies}
     window_size = 50
@@ -204,20 +248,19 @@ def run_backtest(data):
     return strategies, scores, best_k, total_len - window_size
 
 strategies, scores, best_strategy, test_periods = run_backtest(history_data)
-
 # ==========================================
 # 4. 殺號設定與最新推薦號碼區塊
 # ==========================================
 st.divider()
 st.subheader("✂️ 步驟一：自訂殺號（可選，排除不想買的數字）")
 kill_list = st.multiselect(
-    "勾選你認為下一期「絕對不會開出」的數字（最多建議殺 3 個，避免無牌可選）：",
+    "勾選你認為下一期「絕對不會開出」的數字（建議最多殺 3 個）：",
     options=[str(i) for i in range(10)],
     default=[]
 )
 
 st.subheader("✨ 步驟二：AI 推薦號碼（建議買 6 組彩）")
-st.info(f"🤖 **自動修正引擎判定**：綜合歷史與近 30 期風向，本輪採用 **【{strategies[best_strategy]}】**")
+st.info(f"🤖 **自動修正引擎判定**：經過 {test_periods} 期大數據考驗，本輪採用 **【{strategies[best_strategy]}】**")
 
 if "current_picks" not in st.session_state or st.button("🎲 重新演算 5 組推薦號碼", type="primary", use_container_width=True):
     st.session_state.current_picks = generate_picks(history_data[-50:], best_strategy, 5, kill_list)
@@ -225,7 +268,7 @@ if "current_picks" not in st.session_state or st.button("🎲 重新演算 5 組
 picks_to_show = st.session_state.current_picks
 
 if not picks_to_show:
-    st.error("⚠️ 殺號條件太嚴格，找不到符合跨度與和值的組合！請減少殺號數量後再按一次重新演算。")
+    st.error("⚠️ 殺號條件太嚴格，找不到符合組合！請減少殺號數量後再按一次重新演算。")
 else:
     cols = st.columns(5)
     for idx, num in enumerate(picks_to_show):
@@ -233,27 +276,26 @@ else:
         with cols[idx]:
             st.metric(label=f"第 {idx+1} 組", value=num, delta=f"和{sum(ints)} / 跨{max(ints)-min(ints)}", delta_color="off")
 
-    if st.button("📌 儲存這 5 組號碼到「我的對獎紀錄本」", use_container_width=True):
-        save_record(last_draw, picks_to_show)
-        st.toast("✅ 已成功存入對獎紀錄本！")
+    if st.button("📌 儲存這 5 組號碼到「Google 雲端對獎紀錄本」", use_container_width=True):
+        if save_record(last_draw, picks_to_show):
+            st.success("✅ 已永久存入你的 Google 試算表！")
 
 # ==========================================
-# 5. 我的自動對獎紀錄本
+# 5. Google 雲端永久自動對獎紀錄本
 # ==========================================
 st.divider()
-st.subheader("📒 我的自動對獎紀錄本")
+st.subheader("📒 我的雲端自動對獎紀錄本（永久保存）")
 saved_records = load_records()
 
 if not saved_records:
-    st.caption("目前還沒有儲存任何預測紀錄。產生號碼後點擊上方「📌 儲存」按鈕，開獎後系統會自動幫你對獎！")
+    st.caption("目前雲端尚無紀錄。產生號碼後點擊上方「📌 儲存」按鈕即可寫入 Google 試算表！")
 else:
-    for rec in saved_records:
-        # 找出這筆紀錄儲存之後，台彩最新開出的號碼進行自動比對
-        after_draw = rec["after_draw"]
-        my_nums = rec["picks"]
+    for rec in saved_records[:15]:
+        after_draw = str(rec.get("after_draw", "")).zfill(3)
+        raw_picks = str(rec.get("picks", ""))
+        my_nums = [n.strip().zfill(3) for n in raw_picks.split("、") if n.strip()]
         
-        # 比對最新一期開獎號碼 (last_draw)
-        status_text = f"⏳ 等待下一期開獎（依據 {after_draw} 期後預測）"
+        status_text = f"⏳ 等待下一期開獎（依據 `{after_draw}` 期後預測）"
         if after_draw != last_draw:
             e, c = check_win(my_nums, last_draw)
             if e > 0:
@@ -263,13 +305,13 @@ else:
             else:
                 status_text = f"💨 未中獎（開出 `{last_draw}`）"
                 
-        st.markdown(f"**{rec['time']}** ｜ 號碼：`{' 、 '.join(my_nums)}` ｜ {status_text}")
+        st.markdown(f"**{rec.get('time', '')}** ｜ 號碼：`{' 、 '.join(my_nums)}` ｜ {status_text}")
 
 # ==========================================
 # 6. 歷史回測與遺漏圖表
 # ==========================================
 st.divider()
-st.subheader(f"🏆 過去 {test_periods} 期四大策略實戰成績單")
+st.subheader(f"🏆 過去 {test_periods} 期五大策略大數據實戰成績單")
 report_data = []
 for k, name in strategies.items():
     e, c = scores[k]["exact"], scores[k]["combo"]
