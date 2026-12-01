@@ -9,13 +9,13 @@ from google.oauth2.service_account import Credentials
 from datetime import datetime
 from collections import Counter
 
-st.set_page_config(page_title="3星彩 AI 大數據預測系統", page_icon="🎯", layout="centered")
+st.set_page_config(page_title="3星彩 AI 擇時輪盤預測系統", page_icon="🎯", layout="centered")
 
-st.title("🎯 3星彩 AI 大數據定位預測系統")
-st.caption("台彩 3 年累積大數據 • 百十個位獨立精算 • 獎金試算與雲端永久對獎")
+st.title("🎯 3星彩 AI 擇時與輪盤覆蓋預測系統")
+st.caption("進場紅綠燈擇時 • 4碼輪盤集中覆蓋 • 含貳獎($500)真實勝率大數據驗證")
 
 # ==========================================
-# 1. Google 試算表永久資料庫 & 舊期數不移除極速增量爬蟲
+# 1. Google 試算表永久資料庫（含一鍵清空）& 0.5秒極速增量爬蟲
 # ==========================================
 def get_google_sheet():
     if "GCP_JSON" in os.environ:
@@ -46,6 +46,17 @@ def save_record(target_after_draw, picks):
             return True
     except Exception as e:
         st.error(f"雲端存檔失敗：{e}")
+    return False
+
+def clear_records():
+    try:
+        sheet = get_google_sheet()
+        if sheet:
+            sheet.clear()
+            sheet.append_row(["time", "after_draw", "picks"])
+            return True
+    except Exception as e:
+        st.error(f"清空紀錄失敗：{e}")
     return False
 
 def fetch_taiwan_lottery(months_to_fetch=36):
@@ -140,7 +151,7 @@ def load_data():
         return nums
     return []
 
-if st.button("🔄 連線台彩累積更新（保留舊期數 + 抓近 3 年大數據）", use_container_width=True) or not os.path.exists("data.txt"):
+if st.button("🔄 連線台彩累積更新（保留舊期數 + 0.5秒極速檢查）", use_container_width=True) or not os.path.exists("data.txt"):
     updated = fetch_taiwan_lottery(36)
     if updated:
         st.cache_data.clear()
@@ -151,7 +162,7 @@ if len(history_data) < 60:
     st.warning("目前資料不足，請點擊上方按鈕抓取台彩歷史資料！")
     st.stop()
 # ==========================================
-# 2. 計算專業指標與頂部看板
+# 2. 計算專業指標、頂部看板 & 🚦 進場紅綠燈偵測
 # ==========================================
 def get_missing_stats(data):
     missing = {}
@@ -165,29 +176,38 @@ def get_missing_stats(data):
         missing[d_str] = count
     return missing
 
+def check_entry_signal(data):
+    miss = get_missing_stats(data)
+    max_m = max(miss.values())
+    recent_sums = [sum(int(c) for c in num) for num in data[-3:]]
+    extreme_sum = all(s <= 10 for s in recent_sums) or all(s >= 17 for s in recent_sums)
+    
+    if max_m >= 16 or extreme_sum:
+        reasons = []
+        if max_m >= 16:
+            reasons.append(f"極端遺漏達 {max_m} 期")
+        if extreme_sum:
+            reasons.append(f"連3期和值偏態 {recent_sums}")
+        return True, " ＋ ".join(reasons)
+    return False, f"最大遺漏僅 {max_m} 期，和值正常波動中"
+
 missing_dict = get_missing_stats(history_data)
 max_missing_digit = max(missing_dict, key=missing_dict.get)
 last_draw = history_data[-1]
-
-@st.cache_data
-def get_valid_number_pool():
-    pool = []
-    for n in range(1000):
-        s = f"{n:03d}"
-        digits = [int(c) for c in s]
-        if len(set(digits)) == 3 and (10 <= sum(digits) <= 17) and (3 <= (max(digits) - min(digits)) <= 7):
-            pool.append(s)
-    return pool
-
-VALID_POOL = get_valid_number_pool()
+is_green_light, signal_reason = check_entry_signal(history_data)
 
 col1, col2, col3 = st.columns(3)
 col1.metric("累積大數據總期數", f"{len(history_data)} 期")
 col2.metric("最新開獎號碼", last_draw)
 col3.metric("最久未開極限冷號", f"數字 {max_missing_digit}", f"已連槓 {missing_dict[max_missing_digit]} 期", delta_color="inverse")
 
+if is_green_light:
+    st.success(f"🟢 **本期進場訊號：亮綠燈（建議出手）** ｜ 觸發條件：{signal_reason}")
+else:
+    st.warning(f"🟡 **本期進場訊號：亮黃燈（建議觀望不買，省下本金）** ｜ 原因：{signal_reason}")
+
 # ==========================================
-# 3. 五大策略選號引擎（含百十個位獨立定位精算）
+# 3. 六大策略選號引擎（新增 🎡 4碼輪盤集中覆蓋派）
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
     if kill_digits is None:
@@ -200,6 +220,28 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
     for ch in prev_num:
         d = int(ch)
         related_digits.update([str(d), str((d + 1) % 10), str((d - 1) % 10)])
+
+    if strategy == "wheel_4":
+        scores_4 = []
+        for i in range(10):
+            d_str = str(i)
+            if d_str in kill_digits:
+                continue
+            bonus = 3 if d_str in related_digits else 0
+            s = (missing[d_str] * 1.4) + counts.get(d_str, 0) + bonus
+            scores_4.append((s, d_str))
+        scores_4.sort(reverse=True)
+        if len(scores_4) < 4:
+            return []
+        top4 = [d for _, d in scores_4[:4]]
+        base_combos = [
+            (top4[0], top4[1], top4[2]),
+            (top4[0], top4[1], top4[3]),
+            (top4[0], top4[2], top4[3]),
+            (top4[1], top4[2], top4[3]),
+            (top4[2], top4[0], top4[1]),
+        ]
+        return ["".join(c) for c in base_combos[:count]]
 
     pos_weights = [[], [], []]
     if strategy == "pos_exact":
@@ -253,28 +295,12 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
         span = max(int_digits) - min(int_digits)
 
         if strategy != "random":
-            if not (10 <= digit_sum <= 17):
+            if not (10 <= digit_sum <= 17) or len(set(digits)) != 3 or not (3 <= span <= 7):
                 continue
-            if len(set(digits)) != 3:
+            if strategy in ["pro_combo", "pos_exact"] and not any(d in related_digits for d in digits):
                 continue
-            if not (3 <= span <= 7):
-                continue
-            if strategy in ["pro_combo", "pos_exact"]:
-                if not any(d in related_digits for d in digits):
-                    continue
-
         picks.add(num_str)
     return list(picks)
-
-def check_win(picks, actual):
-    e_win, c_win = 0, 0
-    actual_sorted = sorted(actual)
-    for p in picks:
-        if p == actual:
-            e_win += 1
-        elif sorted(p) == actual_sorted:
-            c_win += 1
-    return e_win, c_win
 
 def evaluate_ticket(pred, actual):
     pos_matches = sum(1 for a, b in zip(pred, actual) if a == b)
@@ -291,13 +317,14 @@ def evaluate_ticket(pred, actual):
 @st.cache_data(ttl=600)
 def run_backtest(data):
     strategies = {
-        "random":    "🎲 純隨機對照組",
-        "hot":       "🔥 熱門追隨 + 跨度過濾",
-        "cold":      "❄️ 冷門反彈 + 跨度過濾",
-        "pro_combo": "💎 高手綜合派 (整體遺漏+重碼)",
-        "pos_exact": "🎯 定位獨立精算派 (百十個位分開算)"
+        "random":    "🎲 純隨機對照組（期期買）",
+        "hot":       "🔥 熱門追隨 + 跨度過濾（期期買）",
+        "cold":      "❄️ 冷門反彈 + 跨度過濾（期期買）",
+        "pro_combo": "💎 高手綜合派（期期買）",
+        "pos_exact": "🎯 定位獨立精算派（期期買）",
+        "wheel_4":   "🚦 紅綠燈擇時 + 🎡 4碼輪盤派（有訊號才買）"
     }
-    scores = {k: {"exact": 0, "combo": 0, "weighted_score": 0} for k in strategies}
+    scores = {k: {"full": 0, "pos2": 0, "plays": 0, "weighted_score": 0} for k in strategies}
     window_size = 50
     total_len = len(data)
 
@@ -305,13 +332,28 @@ def run_backtest(data):
         past_50 = data[i - window_size : i]
         actual = data[i]
         multiplier = 2 if (i >= total_len - 30) else 1
-        for key in strategies:
-            e, c = check_win(generate_picks(past_50, key, 5), actual)
-            scores[key]["exact"] += e
-            scores[key]["combo"] += c
-            scores[key]["weighted_score"] += (e * 5 + c * 1) * multiplier
+        green_ok, _ = check_entry_signal(past_50)
 
-    best_k = max(strategies.keys(), key=lambda k: scores[k]["weighted_score"])
+        for key in strategies:
+            if key == "wheel_4" and not green_ok:
+                continue
+            scores[key]["plays"] += 1
+            picks = generate_picks(past_50, key, 5)
+            hit_full, hit_pos2 = False, False
+            for p in picks:
+                pos_m = sum(1 for a, b in zip(p, actual) if a == b)
+                if pos_m == 3 or sorted(p) == sorted(actual):
+                    hit_full = True
+                elif pos_m == 2:
+                    hit_pos2 = True
+            if hit_full:
+                scores[key]["full"] += 1
+                scores[key]["weighted_score"] += 10 * multiplier
+            elif hit_pos2:
+                scores[key]["pos2"] += 1
+                scores[key]["weighted_score"] += 3 * multiplier
+
+    best_k = max(strategies.keys(), key=lambda k: (scores[k]["weighted_score"] / max(1, scores[k]["plays"])))
     return strategies, scores, best_k, total_len - window_size
 
 strategies, scores, best_strategy, test_periods = run_backtest(history_data)
@@ -327,7 +369,7 @@ kill_list = st.multiselect(
 )
 
 st.subheader("✨ 步驟二：AI 推薦號碼（建議買 6 組彩或定位）")
-st.info(f"🤖 **自動修正引擎判定**：經過 {test_periods} 期大數據考驗，本輪採用 **【{strategies[best_strategy]}】**")
+st.info(f"🤖 **自動修正引擎判定**：綜合單次出手效益與近 30 期風向，本輪冠軍策略為 **【{strategies[best_strategy]}】**")
 
 if "current_picks" not in st.session_state or st.button("🎲 重新演算 5 組推薦號碼", type="primary", use_container_width=True):
     st.session_state.current_picks = generate_picks(history_data[-50:], best_strategy, 5, kill_list)
@@ -348,7 +390,7 @@ else:
             st.success("✅ 已永久存入你的 Google 試算表！")
 
 # ==========================================
-# 5. Google 雲端永久自動對獎紀錄本（含獎金自動試算）
+# 5. Google 雲端永久自動對獎紀錄本（含獎金自動試算與一鍵清空）
 # ==========================================
 st.divider()
 st.subheader("📒 我的雲端自動對獎紀錄本（含獎金自動試算）")
@@ -378,16 +420,32 @@ else:
                 
         st.markdown(f"**{rec.get('time', '')}** ｜ 號碼：`{' 、 '.join(my_nums)}` ｜ {status_text}")
 
+    # 防誤觸一鍵清空雲端紀錄
+    with st.expander("🗑️ 管理對獎紀錄（清空所有舊紀錄）"):
+        confirm_clear = st.checkbox("我確定要永久清空 Google 試算表裡的所有對獎紀錄")
+        if st.button("🚨 立即清空雲端紀錄", disabled=not confirm_clear):
+            if clear_records():
+                st.success("✅ 雲端對獎紀錄本已全部清空！")
+                st.rerun()
+
 # ==========================================
-# 6. 歷史回測與遺漏圖表
+# 6. 六大策略大數據實戰成績單（含貳獎中2碼真實有獎命中率）
 # ==========================================
 st.divider()
-st.subheader(f"🏆 過去 {test_periods} 期五大策略大數據實戰成績單")
+st.subheader(f"🏆 過去 {test_periods} 期六大策略大數據實戰成績單（含貳獎 $500）")
 report_data = []
 for k, name in strategies.items():
-    e, c = scores[k]["exact"], scores[k]["combo"]
-    rate = ((e + c) / test_periods) * 100
-    report_data.append({"策略名稱": name, "正彩": f"{e} 次", "組彩": f"{c} 次", "總命中率": f"{rate:.2f}%"})
+    plays = scores[k]["plays"]
+    full_hits = scores[k]["full"]
+    pos2_hits = scores[k]["pos2"]
+    total_win_rate = ((full_hits + pos2_hits) / max(1, plays)) * 100
+    report_data.append({
+        "策略名稱": name,
+        "出手期數": f"{plays} 期",
+        "三碼全中": f"{full_hits} 次",
+        "貳獎中2碼": f"{pos2_hits} 次",
+        "真實有獎率": f"{total_win_rate:.2f}%"
+    })
 st.table(report_data)
 
 st.subheader("📊 0~9 數字「當前遺漏期數」監控圖")
