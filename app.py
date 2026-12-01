@@ -6,7 +6,7 @@ import json
 import random
 import gspread
 from google.oauth2.service_account import Credentials
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from collections import Counter
 
 st.set_page_config(page_title="3星彩 AI 雙模式實戰驗證系統", page_icon="🎯", layout="centered")
@@ -15,7 +15,7 @@ st.title("🎯 3星彩 AI 雙模式實戰驗證系統")
 st.caption("低風險鎖尾 vs 資金回收冠軍 • 未來期數真實命中率追蹤 • 中獎紅底醒目標示")
 
 # ==========================================
-# 1. Google 試算表永久資料庫（支援雙模式紀錄與清空）& 極速增量爬蟲
+# 1. Google 試算表永久資料庫 & 台灣時區精準爬蟲
 # ==========================================
 def get_google_sheet():
     if "GCP_JSON" in os.environ:
@@ -40,11 +40,10 @@ def save_record(target_after_draw, mode_label, picks):
     try:
         sheet = get_google_sheet()
         if sheet:
-            # 檢查第一列標題是否已包含 mode 欄位，若無則自動補齊
             first_row = sheet.row_values(1)
             if "mode" not in first_row:
                 sheet.update("A1:D1", [["time", "after_draw", "mode", "picks"]])
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+            now_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
             picks_str = " 、 ".join(picks)
             sheet.append_row([now_str, str(target_after_draw), mode_label, picks_str])
             return True
@@ -70,8 +69,8 @@ def fetch_taiwan_lottery(months_to_fetch=36):
     api_url = part1 + part2 + part3
     headers = {"User-Agent": "Mozilla/5.0"}
 
+    # 只讀取帶有「期號:號碼」的精準紀錄，徹底排除早期無期號重複舊檔
     existing_records = {}
-    legacy_nums = []
     if os.path.exists("data.txt"):
         with open("data.txt", "r", encoding="utf-8") as f:
             for line in f:
@@ -80,24 +79,21 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                     p, n = line.split(":", 1)
                     if len(n) == 3 and n.isdigit():
                         existing_records[p] = n
-                else:
-                    clean = re.sub(r'\D', '', line)
-                    if len(clean) == 3:
-                        legacy_nums.append(clean)
 
+    # 已有超過 500 期時只檢查最近 2 個月（不提早 break，確保抓到最新一期）
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_added_count = 0
 
-    now = datetime.now()
+    tw_tz = timezone(timedelta(hours=8))
+    now = datetime.now(tw_tz)
     year, month = now.year, now.month
     progress_bar = st.progress(0)
     status_text = st.empty()
 
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在檢查 {month_str} 最新期數... ({idx+1}/{actual_months})")
+        status_text.text(f"正在連線台彩檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
-        hit_duplicate = False
         try:
             res = requests.get(api_url, params=params, headers=headers, timeout=10)
             results = res.json().get("content", {}).get("lotto3DRes", [])
@@ -105,18 +101,13 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                 period = str(item.get("period", "")).strip()
                 nums = item.get("drawNumberAppear", [])
                 if period and len(nums) == 3:
-                    if period in existing_records:
-                        hit_duplicate = True
-                        continue
+                    if period not in existing_records:
+                        new_added_count += 1
                     existing_records[period] = "".join(str(n) for n in nums)
-                    new_added_count += 1
-        except Exception:
-            pass
+        except Exception as e:
+            st.warning(f"⚠️ {month_str} 連線異常：{e}")
         
         progress_bar.progress((idx + 1) / actual_months)
-        if len(existing_records) >= 500 and hit_duplicate:
-            break
-
         month -= 1
         if month == 0:
             month = 12
@@ -126,17 +117,15 @@ def fetch_taiwan_lottery(months_to_fetch=36):
     status_text.empty()
 
     sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-    if new_added_count > 0:
+    if sorted_periods:
         with open("data.txt", "w", encoding="utf-8") as f:
-            for old_n in legacy_nums:
-                f.write(old_n + "\n")
             for p in sorted_periods:
                 f.write(f"{p}:{existing_records[p]}\n")
-        st.toast(f"⚡ 增量更新完成！新增了 {new_added_count} 期最新開獎資料！")
-    elif existing_records:
-        st.toast("✅ 目前已是最新期數，歷史資料無重複更動！")
+        if new_added_count > 0:
+            st.toast(f"⚡ 成功抓到 {new_added_count} 期最新開獎資料！")
 
-    return [existing_records[p] for p in sorted_periods] if existing_records else legacy_nums
+    latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}" if sorted_periods else ""
+    return [existing_records[p] for p in sorted_periods], latest_info
 
 def load_data():
     if os.path.exists("data.txt"):
@@ -155,16 +144,17 @@ def load_data():
         return nums
     return []
 
-if st.button("🔄 連線台彩累積更新（保留舊期數 + 0.5秒極速檢查）", use_container_width=True) or not os.path.exists("data.txt"):
-    updated = fetch_taiwan_lottery(36)
+if st.button("🔄 連線台彩累積更新（台灣時間精準同步）", use_container_width=True) or not os.path.exists("data.txt"):
+    updated, latest_tag = fetch_taiwan_lottery(36)
     if updated:
         st.cache_data.clear()
-        st.success(f"更新完成！資料庫目前共累積 {len(updated)} 期真實開獎資料（最新一期：{updated[-1]}）")
+        st.success(f"更新完成！資料庫共累積 {len(updated)} 期（API 最新紀錄：{latest_tag}）")
 
 history_data = load_data()
 if len(history_data) < 60:
     st.warning("目前資料不足，請點擊上方按鈕抓取台彩歷史資料！")
     st.stop()
+
 # ==========================================
 # 2. 計算專業指標、頂部看板 & 🚦 進場紅綠燈偵測
 # ==========================================
