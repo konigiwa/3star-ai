@@ -1,5 +1,5 @@
 import streamlit as st
-import requests
+from curl_cffi import requests as cffi_requests
 import os
 import re
 import json
@@ -12,13 +12,16 @@ from collections import Counter
 st.set_page_config(page_title="3星彩 AI 雙模式實戰驗證系統", page_icon="🎯", layout="centered")
 
 st.title("🎯 3星彩 AI 雙模式實戰驗證系統")
-st.caption("台灣 IP 直連台彩官方 • 雙模式未來期數真實命中率追蹤 • 中獎紅底醒目標示")
+st.caption("台灣 IP 直連突破抓取 • 雙模式未來期數真實命中率追蹤 • 中獎紅底醒目標示")
 
 # ==========================================
-# 1. Google 試算表永久資料庫（支援本機 gcp_key.json）& 台灣 IP 直連爬蟲
+# 1. Google 試算表永久資料庫 & Chrome 指紋偽裝全自動爬蟲
 # ==========================================
 def get_google_sheet():
-    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    scopes = [
+        "https://" + "www." + "googleapis" + ".com/auth/spreadsheets",
+        "https://" + "www." + "googleapis" + ".com/auth/drive"
+    ]
     if os.path.exists("gcp_key.json"):
         creds = Credentials.from_service_account_file("gcp_key.json", scopes=scopes)
         return gspread.authorize(creds).open("3star_records").sheet1
@@ -65,11 +68,12 @@ def clear_records():
     return False
 
 def fetch_taiwan_lottery(months_to_fetch=36):
-    part1 = "https://" + "api."
-    part2 = "taiwanlottery" + ".com/"
-    part3 = "TLCAPIWeB/Lottery/" + "3DResult"
-    api_url = part1 + part2 + part3
-    headers = {"User-Agent": "Mozilla/5.0"}
+    api_url = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
+    req_headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://" + "www." + "taiwanlottery" + ".com/",
+        "Origin": "https://" + "www." + "taiwanlottery" + ".com"
+    }
 
     existing_records = {}
     if os.path.exists("data.txt"):
@@ -92,20 +96,21 @@ def fetch_taiwan_lottery(months_to_fetch=36):
 
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在直連台彩檢查 {month_str}... ({idx+1}/{actual_months})")
+        status_text.text(f"正在以 Chrome 瀏覽器模式全自動抓取 {month_str}... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
-            res = requests.get(api_url, params=params, headers=headers, timeout=10)
-            results = res.json().get("content", {}).get("lotto3DRes", [])
-            for item in results:
-                period = str(item.get("period", "")).strip()
-                nums = item.get("drawNumberAppear", [])
-                if period and len(nums) == 3:
-                    if period not in existing_records:
-                        new_added_count += 1
-                    existing_records[period] = "".join(str(n) for n in nums)
+            res = cffi_requests.get(api_url, params=params, headers=req_headers, impersonate="chrome", timeout=12)
+            if res.status_code == 200 and res.text.strip():
+                results = res.json().get("content", {}).get("lotto3DRes", [])
+                for item in results:
+                    period = str(item.get("period", "")).strip()
+                    nums = item.get("drawNumberAppear", [])
+                    if period and len(nums) == 3:
+                        if period not in existing_records:
+                            new_added_count += 1
+                        existing_records[period] = "".join(str(n) for n in nums)
         except Exception as e:
-            st.warning(f"⚠️ {month_str} 連線異常：{e}")
+            st.warning(f"⚠️ {month_str} 讀取異常：{e}")
         
         progress_bar.progress((idx + 1) / actual_months)
         month -= 1
@@ -122,7 +127,7 @@ def fetch_taiwan_lottery(months_to_fetch=36):
             for p in sorted_periods:
                 f.write(f"{p}:{existing_records[p]}\n")
         if new_added_count > 0:
-            st.toast(f"⚡ 同步成功！新增 {new_added_count} 期最新開獎資料！")
+            st.toast(f"⚡ 全自動同步成功！新增 {new_added_count} 期最新開獎資料！")
         latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
         return [existing_records[p] for p in sorted_periods], latest_info
 
@@ -145,7 +150,7 @@ def load_data():
         return nums
     return []
 
-if st.button("🔄 連線台彩累積更新（台灣 IP 直連同步）", use_container_width=True) or not os.path.exists("data.txt"):
+if st.button("🔄 連線台彩累積更新（全自動 Chrome 模擬抓取）", use_container_width=True) or not os.path.exists("data.txt"):
     updated, latest_tag = fetch_taiwan_lottery(36)
     if updated:
         st.cache_data.clear()
