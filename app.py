@@ -1,5 +1,6 @@
 import streamlit as st
 import requests
+import urllib3
 from curl_cffi import requests as cffi_requests
 import os
 import re
@@ -10,52 +11,70 @@ from google.oauth2.service_account import Credentials
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 
-st.set_page_config(page_title="3星彩 AI 雙模式實戰驗證系統", page_icon="🎯", layout="centered")
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+st.set_page_config(page_title="3星彩 AI 全自動雙模式驗證系統", page_icon="🎯", layout="centered")
 
-st.title("🎯 3星彩 AI 雙模式實戰驗證系統")
-st.caption("多源穿透全自動抓取 • 雙模式未來期數真實命中率追蹤 • 中獎紅底醒目標示")
+st.title("🎯 3星彩 AI 全自動雙模式驗證系統")
+st.caption("開啟自動同步 • 雲端永久記憶 • 多期自動託管驗證 • 同期限合紅底標示")
 
 # ==========================================
-# 1. Google 試算表永久資料庫 & 三層全自動穿透爬蟲
+# 1. Google 試算表永久資料庫（批次防超載 & 歷史同步）
 # ==========================================
-def get_google_sheet():
+@st.cache_resource
+def get_spreadsheet():
     scopes = [
         "https://" + "www." + "googleapis" + ".com/auth/spreadsheets",
         "https://" + "www." + "googleapis" + ".com/auth/drive"
     ]
     if os.path.exists("gcp_key.json"):
         creds = Credentials.from_service_account_file("gcp_key.json", scopes=scopes)
-        return gspread.authorize(creds).open("3star_records").sheet1
+        return gspread.authorize(creds).open("3star_records")
     if "GCP_JSON" in os.environ:
         creds_dict = json.loads(os.environ["GCP_JSON"])
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-        return gspread.authorize(creds).open("3star_records").sheet1
+        return gspread.authorize(creds).open("3star_records")
     return None
 
-def load_records():
+def get_google_sheet():
+    sb = get_spreadsheet()
+    return sb.sheet1 if sb else None
+
+@st.cache_data(ttl=15)
+def load_sheet_snapshot():
     try:
         sheet = get_google_sheet()
         if sheet:
-            rows = sheet.get_all_records()
-            return list(reversed(rows))
+            all_vals = sheet.get_all_values()
+            if not all_vals:
+                return [], ""
+            header = all_vals[0]
+            auto_until = header[5].strip() if len(header) >= 6 else ""
+            records = []
+            for row in all_vals[1:]:
+                if len(row) >= 4:
+                    records.append({"time": row[0], "after_draw": row[1], "mode": row[2], "picks": row[3]})
+                elif len(row) == 3:
+                    records.append({"time": row[0], "after_draw": row[1], "mode": "🛡️ 低風險鎖尾模式", "picks": row[2]})
+            return list(reversed(records)), auto_until
     except Exception:
         pass
-    return []
+    return [], ""
 
-def save_record(target_after_draw, mode_label, picks):
+def save_records_batch(rows_list):
     try:
         sheet = get_google_sheet()
-        if sheet:
-            first_row = sheet.row_values(1)
-            if "mode" not in first_row:
-                sheet.update("A1:D1", [["time", "after_draw", "mode", "picks"]])
-            now_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
-            picks_str = " 、 ".join(picks)
-            sheet.append_row([now_str, str(target_after_draw), mode_label, picks_str])
+        if sheet and rows_list:
+            sheet.append_rows(rows_list)
+            load_sheet_snapshot.clear()
             return True
     except Exception as e:
         st.error(f"雲端存檔失敗：{e}")
     return False
+
+def save_record(target_after_draw, mode_label, picks):
+    now_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+    picks_str = " 、 ".join(picks)
+    return save_records_batch([[now_str, str(target_after_draw), mode_label, picks_str]])
 
 def clear_records():
     try:
@@ -63,32 +82,54 @@ def clear_records():
         if sheet:
             sheet.clear()
             sheet.append_row(["time", "after_draw", "mode", "picks"])
+            load_sheet_snapshot.clear()
             return True
     except Exception as e:
         st.error(f"清空紀錄失敗：{e}")
     return False
 
-def get_auto_until():
-    try:
-        sb = get_google_sheet()
-        if sb:
-            val = sb.acell("F1").value
-            return str(val).strip() if val else ""
-    except Exception:
-        pass
-    return ""
-
 def set_auto_until(date_str):
     try:
-        sb = get_google_sheet()
-        if sb:
-            sb.update("E1:F1", [["auto_until", date_str]])
+        sheet = get_google_sheet()
+        if sheet:
+            sheet.update("A1:F1", [["time", "after_draw", "mode", "picks", "auto_until", date_str]])
+            load_sheet_snapshot.clear()
             return True
+    except Exception as e:
+        st.error(f"設定託管失敗：{e}")
+    return False
+@st.cache_data(ttl=60)
+def load_cloud_history():
+    try:
+        sb = get_spreadsheet()
+        if not sb:
+            return {}
+        try:
+            ws = sb.worksheet("history")
+        except Exception:
+            ws = sb.add_worksheet(title="history", rows="2000", cols="2")
+            ws.append_row(["period", "number"])
+            return {}
+        vals = ws.get_all_values()
+        res = {}
+        for row in vals[1:]:
+            if len(row) >= 2 and len(row[1].strip()) == 3 and row[1].strip().isdigit():
+                res[str(row[0]).strip()] = row[1].strip()
+        return res
+    except Exception:
+        return {}
+
+def append_cloud_history(new_items_list):
+    try:
+        sb = get_spreadsheet()
+        if sb and new_items_list:
+            ws = sb.worksheet("history")
+            ws.append_rows(new_items_list)
+            load_cloud_history.clear()
     except Exception:
         pass
-    return False
 
-def fetch_taiwan_lottery(months_to_fetch=36):
+def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     existing_records = {}
     if os.path.exists("data.txt"):
         with open("data.txt", "r", encoding="utf-8") as f:
@@ -98,18 +139,18 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                     p, n = line.split(":", 1)
                     if len(n) == 3 and n.isdigit():
                         existing_records[p] = n
+    existing_records.update(load_cloud_history())
 
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
-    new_added_count = 0
+    new_cloud_rows = []
     official_ok = False
 
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
     year, month = now.year, now.month
-    progress_bar = st.progress(0)
-    status_text = st.empty()
+    progress_bar = st.progress(0) if not silent else None
+    status_text = st.empty() if not silent else None
 
-    # 第一層：嘗試直連台彩官方 API（台灣 IP 秒過）
     api_url = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
     req_headers = {
         "Accept": "application/json, text/plain, */*",
@@ -119,7 +160,8 @@ def fetch_taiwan_lottery(months_to_fetch=36):
 
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
-        status_text.text(f"正在連線檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
+        if status_text:
+            status_text.text(f"正在連線檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
             res = cffi_requests.get(api_url, params=params, headers=req_headers, impersonate="chrome", timeout=8)
@@ -130,83 +172,109 @@ def fetch_taiwan_lottery(months_to_fetch=36):
                 for item in results:
                     period = str(item.get("period", "")).strip()
                     nums = item.get("drawNumberAppear", [])
-                    if period and len(nums) == 3:
-                        if period not in existing_records:
-                            new_added_count += 1
-                        existing_records[period] = "".join(str(n) for n in nums)
+                    if period and len(nums) == 3 and period not in existing_records:
+                        num_str = "".join(str(n) for n in nums)
+                        existing_records[period] = num_str
+                        new_cloud_rows.append([period, num_str])
             else:
                 break
         except Exception:
             break
         
-        progress_bar.progress((idx + 1) / actual_months)
+        if progress_bar:
+            progress_bar.progress((idx + 1) / actual_months)
         month -= 1
         if month == 0:
             month = 12
             year -= 1
 
-    # 第二層：若雲端海外 IP 無法直連台彩，改用標準 requests 抓取 pilio 開獎網
     if not official_ok:
-        status_text.text("🌐 雲端自動切換至全球可存取開獎網同步最新期數...")
+        if status_text:
+            status_text.text("🌐 雲端自動切換至全球可存取開獎網同步最新期數...")
+        found_pairs = []
         try:
-            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/drawlist.asp"
-            r_p = requests.get(u_pilio, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-            r_p.encoding = "utf-8"
-            # 直接從 HTML 表格中抓取所有「期別/日期 + 3星彩開獎號碼」
+            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/list.asp"
+            r_p = requests.get(u_pilio, headers={"User-Agent": "Mozilla/5.0"}, timeout=12, verify=False)
+            r_p.encoding = "big5"
             plain_p = re.sub(r'<[^>]+>', ' ', r_p.text)
             plain_p = re.sub(r'\s+', ' ', plain_p)
-            found_pairs = re.findall(r'\d{2}/\d{2}\s*\([一二三四五六日]\)\s*(\d{3})', plain_p)
-            
-            if found_pairs:
-                max_p = max([int(k) for k in existing_records.keys() if k.isdigit()] )
-                latest_web = list(reversed(found_pairs[:10]))
-                existing_vals = list(existing_records.values())
-                for num_3d in latest_web:
-                    if num_3d not in existing_vals[-3:]:
-                        max_p += 1
-                        existing_records[str(max_p)] = num_3d
-                        existing_vals.append(num_3d)
-                        new_added_count += 1
-        except Exception as e:
-            st.warning(f"⚠️ 備援網讀取異常：{e}")
+            raw_m = re.findall(r'\d{2}/\d{2}\s+\d{2}\([一二三四五六日]\)\s+(\d)\s*(\d)\s*(\d)', plain_p)
+            if raw_m:
+                found_pairs = [f"{a}{b}{c}" for a, b, c in raw_m]
+        except Exception:
+            pass
 
-    progress_bar.empty()
-    status_text.empty()
+        if not found_pairs:
+            try:
+                u_l8 = "https://" + "www." + "lotto-8" + ".com/listlto3d.asp"
+                r_8 = requests.get(u_l8, headers={"User-Agent": "Mozilla/5.0"}, timeout=12, verify=False)
+                r_8.encoding = "utf-8"
+                plain_8 = re.sub(r'<[^>]+>', ' ', r_8.text)
+                plain_8 = re.sub(r'\s+', ' ', plain_8)
+                raw_8 = re.findall(r'20\d{2}/\d{2}/\d{2}[^0-9]{1,15}(\d)\s*(\d)\s*(\d)', plain_8)
+                if raw_8:
+                    found_pairs = [f"{a}{b}{c}" for a, b, c in raw_8]
+            except Exception:
+                pass
+
+        if found_pairs:
+            sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+            max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000000
+            recent_vals = [existing_records[k] for k in sorted_keys[-5:]]
+            latest_web = list(reversed(found_pairs[:10]))
+
+            start_idx = 0
+            for idx_w, val_w in enumerate(latest_web):
+                if recent_vals and val_w == recent_vals[-1]:
+                    start_idx = idx_w + 1
+            for num_3d in latest_web[start_idx:]:
+                max_p += 1
+                p_str = str(max_p)
+                existing_records[p_str] = num_3d
+                new_cloud_rows.append([p_str, num_3d])
+
+    if progress_bar:
+        progress_bar.empty()
+    if status_text:
+        status_text.empty()
 
     sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
     if sorted_periods:
         with open("data.txt", "w", encoding="utf-8") as f:
             for p in sorted_periods:
                 f.write(f"{p}:{existing_records[p]}\n")
-        if new_added_count > 0:
-            st.toast(f"⚡ 同步成功！新增 {new_added_count} 期最新開獎資料！")
+        if new_cloud_rows:
+            append_cloud_history(new_cloud_rows)
+            st.toast(f"⚡ 自動同步成功！新增 {len(new_cloud_rows)} 期最新開獎資料！")
         latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
         return [existing_records[p] for p in sorted_periods], latest_info
 
     return [], ""
-
 def load_data():
+    records_map = {}
     if os.path.exists("data.txt"):
-        nums = []
         with open("data.txt", "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if ":" in line:
-                    _, n = line.split(":", 1)
+                    p, n = line.split(":", 1)
                     if len(n) == 3 and n.isdigit():
-                        nums.append(n)
-                else:
-                    clean = re.sub(r'\D', '', line)
-                    if len(clean) >= 3:
-                        nums.append(clean[-3:])
-        return nums
+                        records_map[p] = n
+    records_map.update(load_cloud_history())
+    if records_map:
+        sorted_p = sorted(records_map.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+        return [records_map[p] for p in sorted_p]
     return []
 
-if st.button("🔄 連線台彩累積更新（多源穿透全自動同步）", use_container_width=True) or not os.path.exists("data.txt"):
-    updated, latest_tag = fetch_taiwan_lottery(36)
+if "auto_synced_on_load" not in st.session_state:
+    st.session_state.auto_synced_on_load = True
+    fetch_taiwan_lottery(36, silent=True)
+
+if st.button("🔄 立即連線同步最新開獎資料（開啟網頁亦會自動檢查）", use_container_width=True) or not os.path.exists("data.txt"):
+    updated, latest_tag = fetch_taiwan_lottery(36, silent=False)
     if updated:
         st.cache_data.clear()
-        st.success(f"更新完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
+        st.success(f"同步完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
 
 history_data = load_data()
 if len(history_data) < 60:
@@ -245,7 +313,6 @@ def check_entry_signal(data):
     max_tail_m = max(tail_miss.values())
     recent_sums = [sum(int(c) for c in num) for num in data[-3:]]
     extreme_sum = all(s <= 10 for s in recent_sums) or all(s >= 17 for s in recent_sums)
-    
     if max_tail_m >= 16 or extreme_sum:
         reasons = []
         if max_tail_m >= 16:
@@ -272,7 +339,7 @@ else:
     st.warning(f"🟡 **本期進場訊號：亮黃燈（建議觀望不買，省下本金）** ｜ 原因：{signal_reason}")
 
 # ==========================================
-# 3. 策略選號引擎 & 100% 台彩官方末碼給獎判定
+# 3. 純數學馬可夫鏈條件機率選號引擎 & 台彩官方給獎判定
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
     if kill_digits is None:
@@ -286,23 +353,19 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
         d = int(ch)
         related_digits.update([str(d), str((d + 1) % 10), str((d - 1) % 10)])
 
-    # 🛡️ 純數學馬可夫鏈條件機率鎖尾策略（零賭徒謬誤，只買 2 注 $50）
     if strategy == "low_risk_tail":
         last_tail = prev_num[2]
-        # 1. 建立馬可夫鏈轉移機率矩陣：統計歷史上「開出 last_tail 之後，下一期各尾數出現次數」
         trans_counts = Counter()
         for idx in range(len(past_data) - 1):
             if past_data[idx][2] == last_tail:
                 trans_counts[past_data[idx + 1][2]] += 1
 
-        # 2. 結合近期 30 期物理慣性頻率（強者恆強，完全不給冷號遺漏加分）
         recent_tail_counts = Counter(num[2] for num in past_data[-30:])
         tail_scores = []
         for i in range(10):
             d_str = str(i)
             if d_str in kill_digits:
                 continue
-            # 條件轉移權重 + 近期動能頻率（徹底剔除賭徒謬誤）
             markov_p = trans_counts.get(d_str, 0) / max(1, sum(trans_counts.values()))
             recent_p = recent_tail_counts.get(d_str, 0) / 30.0
             score = (markov_p * 0.6) + (recent_p * 0.4)
@@ -313,7 +376,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
             return []
         best_tails = [tail_scores[0][1], tail_scores[1][1]]
 
-        # 3. 條件共現率配對：針對選出的尾數，找出歷史上與該尾數「同時開出次數最多」的十位與百位
         picks = []
         for t_digit in best_tails:
             co_ten = Counter(num[1] for num in past_data if num[2] == t_digit and num[1] not in kill_digits)
@@ -403,14 +465,13 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
                 continue
         picks.add(num_str)
     return list(picks)
-
 def evaluate_ticket(pred, actual):
     if pred == actual:
-        return 3, 5000, f"{pred}(壹獎全中 $5,000)"
+        return 3, 5000, "壹獎 $5,000"
     elif pred[1:] == actual[1:]:
-        return 2, 500, f"{pred}(貳獎中末2碼 $500)"
+        return 2, 500, "貳獎 $500"
     elif pred[2] == actual[2]:
-        return 1, 50, f"{pred}(參獎中末1碼 $50)"
+        return 1, 50, "參獎 $50"
     return 0, 0, ""
 
 @st.cache_data(ttl=600)
@@ -425,12 +486,10 @@ def run_backtest(data):
     scores = {k: {"wins": 0, "plays": 0, "cost": 0, "prize": 0} for k in strategies}
     window_size = 50
     total_len = len(data)
-
     for i in range(window_size, total_len):
         past_50 = data[i - window_size : i]
         actual = data[i]
         green_ok, _ = check_entry_signal(past_50)
-
         for key in strategies:
             if key == "wheel_4" and not green_ok:
                 continue
@@ -441,29 +500,28 @@ def run_backtest(data):
             if period_prize > 0:
                 scores[key]["wins"] += 1
                 scores[key]["prize"] += period_prize
-
     best_k = max(strategies.keys(), key=lambda k: (scores[k]["prize"] / max(1, scores[k]["cost"])))
     return strategies, scores, best_k, total_len - window_size
 
 strategies, scores, best_strategy, test_periods = run_backtest(history_data)
+
 # ==========================================
-# ==========================================
-# 4. 自動多期託管設定 & 手動選號區塊
+# 4. 全自動多期託管驗證 & 手動選號區塊
 # ==========================================
 st.divider()
 st.subheader("🤖 全自動多期託管驗證（沒空每天看也能自動追號對獎）")
 
 tw_now = datetime.now(timezone(timedelta(hours=8)))
 today_str = tw_now.strftime("%Y-%m-%d")
-auto_until_str = get_auto_until()
+saved_records, auto_until_str = load_sheet_snapshot()
 
 with st.container(border=True):
     if auto_until_str and auto_until_str >= today_str:
-        st.success(f"🟢 **全自動託管運行中**：系統將自動為你追蹤雙模式並記錄至 **`{auto_until_str}`** 為止！")
+        st.success(f"🟢 **全自動託管運行中**：系統將自動追蹤雙模式並記錄至 **`{auto_until_str}`** 為止！")
     else:
         st.info("⚪ **目前為手動模式**：設定天數後，期間內每次更新開獎都會自動產生雙模式號碼並寫入對獎本。")
 
-    c_auto1, c_auto2 = st.columns([2, 1])
+    c_auto1, c_auto2 = st.columns([3, 1])
     with c_auto1:
         auto_days = st.slider("設定自動更新、產生並記錄的持續天數：", min_value=1, max_value=30, value=7)
     with c_auto2:
@@ -474,12 +532,10 @@ with st.container(border=True):
                 st.success(f"✅ 已設定全自動託管至 {target_end}！")
                 st.rerun()
 
-# 自動補算引擎：若在託管期限內，檢查最新幾期是否尚未自動產生雙模式紀錄
-saved_records = load_records()
 if auto_until_str and auto_until_str >= today_str and len(history_data) >= 55:
     existing_pairs = set((str(r.get("after_draw", "")).zfill(3), str(r.get("mode", "")).strip()) for r in saved_records)
-    # 檢查最近 5 期（包含最新一期）是否已產生雙模式紀錄
-    auto_added = 0
+    batch_to_add = []
+    now_batch_str = tw_now.strftime("%Y-%m-%d %H:%M")
     for offset in range(4, -1, -1):
         idx_target = len(history_data) - 1 - offset
         if idx_target < 50:
@@ -489,25 +545,20 @@ if auto_until_str and auto_until_str >= today_str and len(history_data) >= 55:
         for m_code, m_label in [("low_risk_tail", "🛡️ 低風險鎖尾模式"), (best_strategy, "🏆 資金回收率冠軍")]:
             if (draw_code, m_label) not in existing_pairs:
                 auto_picks = generate_picks(slice_50, m_code, 5, [])
-                if auto_picks and save_record(draw_code, m_label, auto_picks):
+                if auto_picks:
+                    batch_to_add.append([now_batch_str, str(draw_code), m_label, " 、 ".join(auto_picks)])
                     existing_pairs.add((draw_code, m_label))
-                    auto_added += 1
-    if auto_added > 0:
-        st.toast(f"🤖 自動託管已為你補齊 {auto_added} 筆雙模式預測紀錄！")
-        saved_records = load_records()
+    if batch_to_add and save_records_batch(batch_to_add):
+        st.toast(f"🤖 自動託管已批次補齊 {len(batch_to_add)} 筆雙模式預測紀錄！")
+        saved_records, _ = load_sheet_snapshot()
 
 st.divider()
 st.subheader("✂️ 步驟一：自訂殺號（手動模式可選）")
-kill_list = st.multiselect(
-    "勾選你認為下一期「絕對不會開出」的數字（建議最多殺 3 個）：",
-    options=[str(i) for i in range(10)],
-    default=[]
-)
+kill_list = st.multiselect("勾選排除不想買的數字（建議最多殺 3 個）：", options=[str(i) for i in range(10)], default=[])
 
 st.subheader("✨ 步驟二：AI 推薦實戰注單（雙模式檢視與手動儲存）")
 mode_opt_1 = "🛡️ 低風險鎖尾模式（每期只買 2 注 $50，中末1碼即回本）"
 mode_opt_2 = f"🏆 大數據資金回收率冠軍（{strategies[best_strategy]}）"
-
 mode_choice = st.radio("選擇要產生並驗證的模式：", options=[mode_opt_1, mode_opt_2], index=0)
 is_tail_mode = (mode_choice == mode_opt_1)
 active_strategy = "low_risk_tail" if is_tail_mode else best_strategy
@@ -518,88 +569,51 @@ if "current_picks" not in st.session_state or st.session_state.get("last_mode") 
     st.session_state.last_mode = active_strategy
 
 picks_to_show = st.session_state.current_picks
-
-if not picks_to_show:
-    st.error("⚠️ 殺號條件太嚴格，找不到符合組合！請減少殺號數量後再按一次重新演算。")
-else:
+if picks_to_show:
     cols = st.columns(len(picks_to_show))
     for idx, num in enumerate(picks_to_show):
         with cols[idx]:
             st.metric(label=f"第 {idx+1} 注 ($25)", value=num, delta=f"馬可夫鎖尾 {num[2]}", delta_color="off")
-
-    st.caption(f"💡 目前模式：**{short_mode_name}** ｜ 共 **{len(picks_to_show)} 注**，模擬單期成本 **${len(picks_to_show)*25} 元**。")
-
-    if st.button(f"📌 手動儲存這組【{short_mode_name}】號碼進行未來期數驗證", use_container_width=True):
+    if st.button(f"📌 手動儲存這組【{short_mode_name}】號碼進行驗證", use_container_width=True):
         if save_record(last_draw, short_mode_name, picks_to_show):
-            st.success(f"✅ 已將【{short_mode_name}】存入雲端驗證本！")
+            st.success(f"✅ 已存入【{short_mode_name}】！")
             st.rerun()
-
 # ==========================================
-# 5. 雙模式未來期數實戰驗證看板 & 中獎紅底醒目標示紀錄本
+# 5. 同期限合下拉摺疊選單 & 任一相同數字紅底標示
 # ==========================================
 st.divider()
-st.subheader("📒 未來期數實戰驗證追蹤本（中獎紅底醒目標示）")
+st.subheader("📒 未來期數實戰驗證追蹤本（同期限合摺疊 • 中獎紅底標示）")
 
 if not saved_records:
-    st.caption("目前雲端尚無驗證紀錄。啟動上方「🚀 全自動託管」後，系統會自動幫你產生並記錄雙模式！")
+    st.caption("目前雲端尚無驗證紀錄。啟動上方「🚀 啟動自動託管」後，系統會自動產生並記錄雙模式！")
 else:
     stats_tracker = {
         "🛡️ 低風險鎖尾模式": {"tested": 0, "wins": 0, "cost": 0, "prize": 0},
         "🏆 資金回收率冠軍": {"tested": 0, "wins": 0, "cost": 0, "prize": 0}
     }
+    draw_next_map = {history_data[i]: history_data[i + 1] for i in range(len(history_data) - 1)}
 
-    # 建立對照字典：找出每一筆預測「下一期真實開出的號碼」
-    draw_next_map = {}
-    for idx in range(len(history_data) - 1):
-        draw_next_map[history_data[idx]] = history_data[idx + 1]
-
-    rendered_items = []
+    grouped_periods = {}
+    period_order = []
     for rec in saved_records:
-        after_draw = str(rec.get("after_draw", "")).zfill(3)
-        rec_mode = str(rec.get("mode", "🛡️ 低風險鎖尾模式")).strip()
-        if rec_mode not in stats_tracker:
-            rec_mode = "🛡️ 低風險鎖尾模式"
-        raw_picks = str(rec.get("picks", ""))
-        my_nums = [n.strip().zfill(3) for n in raw_picks.split("、") if n.strip()]
-        cost = len(my_nums) * 25
-        time_str = rec.get("time", "")
+        ad = str(rec.get("after_draw", "")).zfill(3)
+        if ad not in grouped_periods:
+            grouped_periods[ad] = []
+            period_order.append(ad)
+        grouped_periods[ad].append(rec)
 
-        # 精準比對該期之後的下一期開獎號碼
-        target_actual = draw_next_map.get(after_draw, "")
-        if not target_actual:
-            rendered_items.append(
-                f"<div style='padding:10px; border-radius:8px; border:1px solid #ddd; margin-bottom:8px;'>"
-                f"⏳ <b>[{rec_mode}]</b> {time_str} ｜ 號碼：<code>{' 、 '.join(my_nums)}</code> ｜ "
-                f"等待下一期開獎（依據 <code>{after_draw}</code> 期後預測｜成本 ${cost}）</div>"
-            )
-        else:
-            stats_tracker[rec_mode]["tested"] += 1
-            stats_tracker[rec_mode]["cost"] += cost
-
-            total_prize = 0
-            hit_details = []
-            for p in my_nums:
-                _, prize, desc = evaluate_ticket(p, target_actual)
-                if prize > 0:
-                    total_prize += prize
-                    hit_details.append(desc)
-            net = total_prize - cost
-
-            if total_prize > 0:
-                stats_tracker[rec_mode]["wins"] += 1
-                stats_tracker[rec_mode]["prize"] += total_prize
-                rendered_items.append(
-                    f"<div style='background-color:#FFEBEB; color:#A80000; padding:12px; border-radius:8px; border:2px solid #FF4B4B; margin-bottom:10px;'>"
-                    f"🎉 <b>【當期中獎｜{rec_mode}】</b>（{time_str}）<br>"
-                    f"📌 <b>命中號碼與獎項：{' 、 '.join(hit_details)}</b>（對照開獎 <code>{target_actual}</code>）<br>"
-                    f"💰 領回獎金：<b>${total_prize:,} 元</b> ｜ 本期淨損益：<b>${net:+,} 元</b></div>"
-                )
-            else:
-                rendered_items.append(
-                    f"<div style='padding:10px; border-radius:8px; border:1px solid #e0e0e0; color:#555; margin-bottom:8px;'>"
-                    f"💨 <b>[{rec_mode}]</b> {time_str} ｜ 號碼：<code>{' 、 '.join(my_nums)}</code> ｜ "
-                    f"未中獎（開出 <code>{target_actual}</code>｜淨損益 -${cost}）</div>"
-                )
+        target_act = draw_next_map.get(ad, "")
+        if target_act:
+            rm = str(rec.get("mode", "🛡️ 低風險鎖尾模式")).strip()
+            if rm not in stats_tracker:
+                rm = "🛡️ 低風險鎖尾模式"
+            nums_list = [n.strip().zfill(3) for n in str(rec.get("picks", "")).split("、") if n.strip()]
+            stats_tracker[rm]["tested"] += 1
+            stats_tracker[rm]["cost"] += len(nums_list) * 25
+            p_sum = sum(evaluate_ticket(p, target_act)[1] for p in nums_list)
+            if p_sum > 0:
+                stats_tracker[rm]["wins"] += 1
+                stats_tracker[rm]["prize"] += p_sum
 
     st.markdown("#### 📊 雙模式「未來期數」真實命中率累積統計")
     c_m1, c_m2 = st.columns(2)
@@ -615,9 +629,60 @@ else:
                 delta_color="normal" if net_val >= 0 else "inverse"
             )
 
-    st.markdown("#### 📋 逐期驗證明細（最近 20 筆）")
-    for html_card in rendered_items[:20]:
-        st.markdown(html_card, unsafe_allow_html=True)
+    st.markdown("#### 📋 逐期驗證明細（點擊展開同期限雙模式與紅底標示）")
+    for ad in period_order[:15]:
+        target_act = draw_next_map.get(ad, "")
+        recs_in_period = grouped_periods[ad]
+        period_total_prize = 0
+        any_digit_match = False
+
+        if target_act:
+            for r in recs_in_period:
+                for p in [n.strip().zfill(3) for n in str(r.get("picks", "")).split("、") if n.strip()]:
+                    _, pr, _ = evaluate_ticket(p, target_act)
+                    period_total_prize += pr
+                    if any(p[k] == target_act[k] for k in range(3)):
+                        any_digit_match = True
+
+        if not target_act:
+            exp_title = f"⏳ 【依據 {ad} 期後預測｜等待下一期開獎】（共 {len(recs_in_period)} 組模式）"
+        elif period_total_prize > 0:
+            st.markdown(
+                f"<div style='background-color:#FF4B4B; color:white; padding:6px 12px; border-radius:6px 6px 0 0; font-weight:bold; margin-top:8px;'>"
+                f"🎉 【當期中獎】開獎號碼：{target_act} ｜ 總領回獎金：${period_total_prize:,} 元（展開查看紅底中獎明細 ▾）</div>",
+                unsafe_allow_html=True
+            )
+            exp_title = f"🔴 點擊展開查看【開獎 {target_act}】中獎模式與獎項明細"
+        elif any_digit_match:
+            exp_title = f"🟥 【開獎 {target_act}｜無領獎，但有對中相同位置數字】（點擊展開查看紅底標示）"
+        else:
+            exp_title = f"⚪ 【開獎 {target_act}｜未中獎】（依據 {ad} 期後預測）"
+
+        with st.expander(exp_title, expanded=(period_total_prize > 0)):
+            for r in recs_in_period:
+                rm = str(r.get("mode", "🛡️ 低風險鎖尾模式")).strip()
+                t_str = r.get("time", "")
+                nums_list = [n.strip().zfill(3) for n in str(r.get("picks", "")).split("、") if n.strip()]
+                badges_html = []
+                for p in nums_list:
+                    if not target_act:
+                        badges_html.append(f"<span style='background:#f0f2f6; padding:3px 8px; border-radius:5px; margin-right:6px;'>{p}</span>")
+                    else:
+                        _, pr, desc = evaluate_ticket(p, target_act)
+                        same_pos = [pos_name for k, pos_name in enumerate(["百", "十", "個"]) if p[k] == target_act[k]]
+                        if pr > 0:
+                            badges_html.append(
+                                f"<span style='background:#FF4B4B; color:white; font-weight:bold; padding:4px 10px; border-radius:5px; margin-right:6px;'>"
+                                f"🎯 {p}（{desc}）</span>"
+                            )
+                        elif same_pos:
+                            badges_html.append(
+                                f"<span style='background:#FFEBEB; color:#B80000; border:1px solid #FF4B4B; font-weight:bold; padding:3px 8px; border-radius:5px; margin-right:6px;'>"
+                                f"{p}（中{''.join(same_pos)}位）</span>"
+                            )
+                        else:
+                            badges_html.append(f"<span style='background:#f0f2f6; color:#666; padding:3px 8px; border-radius:5px; margin-right:6px;'>{p}</span>")
+                st.markdown(f"**{rm}**（{t_str}）：<br>{''.join(badges_html)}", unsafe_allow_html=True)
 
     with st.expander("🗑️ 管理對獎紀錄（清空所有舊紀錄）"):
         confirm_clear = st.checkbox("我確定要永久清空 Google 試算表裡的所有對獎紀錄")
@@ -625,7 +690,6 @@ else:
             if clear_records():
                 st.success("✅ 雲端對獎紀錄本已全部清空！")
                 st.rerun()
-
 
 # ==========================================
 # 6. 歷史大數據資金回收率對決表 & 尾數遺漏圖
