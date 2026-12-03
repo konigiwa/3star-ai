@@ -90,7 +90,7 @@ def load_cloud_history():
     except Exception as e:
         return {}, f"讀取錯誤：{e}"
 
-GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwzpPkWLIj2PJM2REs8K7MqdauLU5UytP7LEtJTBMH8sNbdJ1rytKq8r6H4O2bjCzSN/exec"
+GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwzpPkWLlj2PJM2REs8K7MqdauLU5UytP7LEtJTBMH8sNbdJ1rytKq8r6H4O2bjCzSN/exec"
 
 def call_gas_write(payload):
     try:
