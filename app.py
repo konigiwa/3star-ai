@@ -11,7 +11,7 @@ st.set_page_config(page_title="3星彩 AI 黃金鐵三角戰情室", page_icon="
 
 SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
 BASE_GS_URL = "https://" + "docs.google" + ".com/spreadsheets/d/" + SHEET_ID
-GAS_WEBAPP_URL = "https://google.com"
+GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbz078lN7upEwoWBZgg5bhYRZ2_80ClzTuOSnPjHdPyzmyH5rLtvVmW3OTS-rQvv5NIn/exec"
 
 # ==========================================
 # 1. 雲端免金鑰直連讀寫引擎
@@ -59,14 +59,17 @@ def load_cloud_history():
 
 def call_gas_write(payload):
     try:
-        r = requests.post(GAS_WEBAPP_URL, json=payload, timeout=15)
+        import json
+        payload["token"] = "my3star888"
+        r = requests.get(GAS_WEBAPP_URL, params={"payload": json.dumps(payload)}, timeout=15)
         if r.status_code == 200 and "OK" in r.text:
             load_sheet_snapshot.clear()
             return True
-        st.error(f"雲端寫入異常（狀態碼 {r.status_code}，請確認 Apps Script 權限設為「所有人」）")
+        st.error(f"雲端寫入異常（狀態碼 {r.status_code}：{r.text[:60]}）")
     except Exception as e:
         st.error(f"寫入連線失敗：{e}")
     return False
+
 
 def save_records_batch(rows_list):
     return call_gas_write({"action": "append_rows", "rows": rows_list}) if rows_list else False
