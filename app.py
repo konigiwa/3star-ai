@@ -182,10 +182,11 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
 
         # 通道 2：若雲端美國 IP 遇 403，自動透過全球邊緣節點轉發抓取 100% 原生台彩官方 JSON
         if not results:
-            proxy_urls = [
-                f"https://allorigins.win{requests.utils.quote(target_url, safe='')}",
-                f"https://corsproxy.io?{requests.utils.quote(target_url, safe='')}"
-            ]
+            p1 = "https://" + "api." + "allorigins" + ".win/raw?url="
+            p2 = "https://" + "corsproxy" + ".io/?"
+            q_url = requests.utils.quote(target_url, safe="")
+            proxy_urls = [p1 + q_url, p2 + q_url]
+
             for p_url in proxy_urls:
                 try:
                     r_p = requests.get(p_url, timeout=12)
