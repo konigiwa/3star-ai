@@ -23,14 +23,15 @@ st.caption("開啟自動同步 • 雲端永久記憶 • 多期自動託管驗�
 @st.cache_resource
 def get_spreadsheet():
     scopes = [
-        "https://" + "www." + "googleapis" + ".com/auth/spreadsheets",
-        "https://" + "www." + "googleapis" + ".com/auth/drive"
+        "https://googleapis.com",
+        "https://googleapis.com"
     ]
+    SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
     creds_dict = None
     for fname in ["gcp_key.json", "ninth-botany-516314-f9-f655916cb665.json"]:
         if os.path.exists(fname):
             creds = Credentials.from_service_account_file(fname, scopes=scopes)
-            return gspread.authorize(creds).open("3star_records")
+            return gspread.authorize(creds).open_by_key(SHEET_ID)
     if "GCP_JSON" in st.secrets:
         val = st.secrets["GCP_JSON"]
         creds_dict = json.loads(val) if isinstance(val, str) else dict(val)
@@ -39,7 +40,7 @@ def get_spreadsheet():
 
     if creds_dict:
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-        return gspread.authorize(creds).open("3star_records")
+        return gspread.authorize(creds).open_by_key(SHEET_ID)
     return None
 
 def get_google_sheet():
