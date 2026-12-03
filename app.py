@@ -247,6 +247,24 @@ if st.button("🔄 立即連線同步最新開獎資料（開啟網頁亦會自�
     updated, latest_tag = fetch_taiwan_lottery(36, silent=False)
     if updated:
         st.success(f"同步完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
+        
+with st.container(border=True):
+    c_m1, c_m2 = st.columns([3, 1])
+    with c_m1:
+        manual_3d = st.text_input("✍️ 手動補登最新開獎 3 位數（例如 454）：", max_chars=3, label_visibility="collapsed", placeholder="✍️ 輸入最新一期開獎 3 位數（例如 454）")
+    with c_m2:
+        if st.button("➕ 補登開獎", type="primary", use_container_width=True):
+            clean_3d = re.sub(r'\D', '', manual_3d)
+            if len(clean_3d) == 3:
+                cur_hist = load_cloud_history()
+                all_keys = [int(k) for k in cur_hist.keys() if k.isdigit()] + [115000290]
+                next_p = f"{max(all_keys) + 1:09d}"
+                append_cloud_history([[next_p, clean_3d]])
+                st.cache_data.clear()
+                st.success(f"✅ 已成功補登第 {next_p} 期：{clean_3d}！")
+                st.rerun()
+            else:
+                st.error("⚠️ 請輸入 3 位數字！")
 
 history_data = load_data()
 if len(history_data) < 60:
