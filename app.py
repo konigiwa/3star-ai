@@ -105,7 +105,7 @@ def set_auto_until(date_str):
     except Exception as e:
         st.error(f"設定託管失敗：{e}")
     return False
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=15)
 def load_cloud_history():
     try:
         sb = get_spreadsheet()
@@ -136,81 +136,6 @@ def append_cloud_history(new_items_list):
     except Exception:
         pass
 
-def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
-    existing_records = {}
-    if os.path.exists("data.txt"):
-        with open("data.txt", "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if ":" in line:
-                    p, n = line.split(":", 1)
-                    if len(n) == 3 and n.isdigit():
-                        existing_records[p] = n
-    existing_records.update(load_cloud_history())
-
-    actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
-    new_cloud_rows = []
-
-    tw_tz = timezone(timedelta(hours=8))
-    now = datetime.now(tw_tz)
-    year, month = now.year, now.month
-    progress_bar = st.progress(0) if not silent else None
-    status_text = st.empty() if not silent else None
-
-    base_api = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
-    req_headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Referer": "https://" + "www." + "taiwanlottery" + ".com/",
-        "Origin": "https://" + "www." + "taiwanlottery" + ".com"
-    }
-
-    for idx in range(actual_months):
-        month_str = f"{year}-{month:02d}"
-        if status_text:
-            status_text.text(f"正在連線台彩官方檢查 {month_str}... ({idx+1}/{actual_months})")
-        target_url = f"{base_api}?period=&month={month_str}&pageNum=1&pageSize=50"
-        try:
-            # 台灣 IP 電腦端 0.5 秒秒過；雲端海外 IP 3 秒自動跳過不卡頓
-            res = cffi_requests.get(target_url, headers=req_headers, impersonate="chrome120", timeout=3)
-            if res.status_code == 200 and res.text.strip().startswith("{"):
-                results = res.json().get("content", {}).get("lotto3DRes", [])
-                for item in results:
-                    period = str(item.get("period", "")).strip()
-                    nums = item.get("drawNumberAppear", [])
-                    if period and len(nums) == 3 and period not in existing_records:
-                        num_str = "".join(str(n) for n in nums)
-                        existing_records[period] = num_str
-                        new_cloud_rows.append([period, num_str])
-            else:
-                break
-        except Exception:
-            break
-
-        if progress_bar:
-            progress_bar.progress((idx + 1) / actual_months)
-        month -= 1
-        if month == 0:
-            month = 12
-            year -= 1
-
-    if status_text:
-        status_text.empty()
-    if progress_bar:
-        progress_bar.empty()
-
-    sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-    if sorted_periods:
-        with open("data.txt", "w", encoding="utf-8") as f:
-            for p in sorted_periods:
-                f.write(f"{p}:{existing_records[p]}\n")
-        if new_cloud_rows:
-            append_cloud_history(new_cloud_rows)
-            st.toast(f"⚡ 同步成功！新增 {len(new_cloud_rows)} 期最新開獎資料並已寫入雲端試算表！")
-        latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
-        return [existing_records[p] for p in sorted_periods], latest_info
-
-    return [], ""
-
 def load_data():
     records_map = {}
     if os.path.exists("data.txt"):
@@ -238,37 +163,13 @@ def load_data():
     )
     return [records_map[p] for p in sorted_p]
 
-if "auto_synced_on_load" not in st.session_state:
-    st.session_state.auto_synced_on_load = True
-    fetch_taiwan_lottery(36, silent=True)
-
-if st.button("🔄 立即連線同步最新開獎資料（開啟網頁亦會自動檢查）", use_container_width=True) or not os.path.exists("data.txt"):
+if st.button("🔄 立即從雲端試算表同步最新開獎資料", use_container_width=True):
     st.cache_data.clear()
-    updated, latest_tag = fetch_taiwan_lottery(36, silent=False)
-    if updated:
-        st.success(f"同步完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
-        
-with st.container(border=True):
-    c_m1, c_m2 = st.columns([3, 1])
-    with c_m1:
-        manual_3d = st.text_input("✍️ 手動補登最新開獎 3 位數（例如 454）：", max_chars=3, label_visibility="collapsed", placeholder="✍️ 輸入最新一期開獎 3 位數（例如 454）")
-    with c_m2:
-        if st.button("➕ 補登開獎", type="primary", use_container_width=True):
-            clean_3d = re.sub(r'\D', '', manual_3d)
-            if len(clean_3d) == 3:
-                cur_hist = load_cloud_history()
-                all_keys = [int(k) for k in cur_hist.keys() if k.isdigit()] + [115000290]
-                next_p = f"{max(all_keys) + 1:09d}"
-                append_cloud_history([[next_p, clean_3d]])
-                st.cache_data.clear()
-                st.success(f"✅ 已成功補登第 {next_p} 期：{clean_3d}！")
-                st.rerun()
-            else:
-                st.error("⚠️ 請輸入 3 位數字！")
+    st.rerun()
 
 history_data = load_data()
 if len(history_data) < 60:
-    st.warning("目前資料不足，請點擊上方按鈕同步資料！")
+    st.warning("目前資料不足，請確認 data.txt 或試算表 history 分頁！")
     st.stop()
 
 # ==========================================
@@ -297,7 +198,6 @@ def get_tail_missing(data):
             count += 1
         tail_miss[d_str] = count
     return tail_miss
-
 def check_entry_signal(data):
     tail_miss = get_tail_missing(data)
     max_tail_m = max(tail_miss.values())
@@ -329,7 +229,7 @@ else:
     st.warning(f"🟡 **本期進場訊號：亮黃燈（建議觀望不買，省下本金）** ｜ 原因：{signal_reason}")
 
 # ==========================================
-# 3. 純數學馬可夫鏈條件機率選號引擎 & 台彩官方給獎判定
+# 3. 純數學馬可夫鏈條件機率選號引擎（極速版）
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
     if kill_digits is None:
@@ -396,7 +296,6 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
             (top4[2], top4[0], top4[1]),
         ]
         return ["".join(c) for c in base_combos[:count]]
-
     pos_weights = [[], [], []]
     if strategy == "pos_exact":
         for pos in range(3):
@@ -433,7 +332,7 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
 
     picks = set()
     attempts = 0
-    while len(picks) < count and attempts < 3000:
+    while len(picks) < count and attempts < 250:
         attempts += 1
         if strategy == "pos_exact":
             d1 = random.choices("0123456789", weights=pos_weights[0], k=1)[0]
@@ -455,6 +354,7 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
                 continue
         picks.add(num_str)
     return list(picks)
+
 def evaluate_ticket(pred, actual):
     if pred == actual:
         return 3, 5000, "壹獎 $5,000"
@@ -494,7 +394,6 @@ def run_backtest(data):
     return strategies, scores, best_k, total_len - window_size
 
 strategies, scores, best_strategy, test_periods = run_backtest(history_data)
-
 # ==========================================
 # 4. 全自動多期託管驗證 & 手動選號區塊
 # ==========================================
@@ -568,6 +467,7 @@ if picks_to_show:
         if save_record(last_draw, short_mode_name, picks_to_show):
             st.success(f"✅ 已存入【{short_mode_name}】！")
             st.rerun()
+
 # ==========================================
 # 5. 同期限合下拉摺疊選單 & 任一相同數字紅底標示
 # ==========================================
