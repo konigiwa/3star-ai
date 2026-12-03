@@ -105,36 +105,25 @@ def set_auto_until(date_str):
     except Exception as e:
         st.error(f"設定託管失敗：{e}")
     return False
+
 @st.cache_data(ttl=15)
 def load_cloud_history():
     try:
         sb = get_spreadsheet()
         if not sb:
-            return {}
-        try:
-            ws = sb.worksheet("history")
-        except Exception:
-            ws = sb.add_worksheet(title="history", rows="2000", cols="2")
-            ws.append_row(["period", "number"])
-            return {}
+            return {}, "找不到試算表連線"
+        ws = sb.worksheet("history")
         vals = ws.get_all_values()
         res = {}
         for row in vals[1:]:
-            if len(row) >= 2 and len(row[1].strip()) == 3 and row[1].strip().isdigit():
-                res[str(row[0]).strip()] = row[1].strip()
-        return res
-    except Exception:
-        return {}
-
-def append_cloud_history(new_items_list):
-    try:
-        sb = get_spreadsheet()
-        if sb and new_items_list:
-            ws = sb.worksheet("history")
-            ws.append_rows(new_items_list)
-            load_cloud_history.clear()
-    except Exception:
-        pass
+            if len(row) >= 2:
+                p_str = str(row[0]).strip()
+                n_str = str(row[1]).strip().zfill(3)
+                if p_str and len(n_str) == 3 and n_str.isdigit():
+                    res[p_str] = n_str
+        return res, f"成功讀取 {len(res)} 筆（試算表共 {len(vals)} 列）"
+    except Exception as e:
+        return {}, f"讀取錯誤：{e}"
 
 def load_data():
     records_map = {}
@@ -144,15 +133,14 @@ def load_data():
                 line = line.strip()
                 if ":" in line:
                     p, n = line.split(":", 1)
-                    p, n = p.strip(), n.strip()
+                    p, n = p.strip(), n.strip().zfill(3)
                     if len(n) == 3 and n.isdigit():
                         records_map[p] = n
 
-    cloud_hist = load_cloud_history()
+    cloud_hist, msg = load_cloud_history()
+    st.caption(f"📡 雲端同步診斷狀態：{msg}")
     for p, n in cloud_hist.items():
-        p, n = str(p).strip(), str(n).strip()
-        if len(n) == 3 and n.isdigit():
-            records_map[p] = n
+        records_map[p] = n
 
     if not records_map:
         return []
@@ -166,6 +154,7 @@ def load_data():
 if st.button("🔄 立即從雲端試算表同步最新開獎資料", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
+
 
 history_data = load_data()
 if len(history_data) < 60:
