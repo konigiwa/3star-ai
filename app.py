@@ -1,9 +1,7 @@
 import streamlit as st
 import requests
 import urllib3
-from curl_cffi import requests as cffi_requests
 import os
-import re
 import json
 import random
 import gspread
@@ -17,16 +15,18 @@ st.set_page_config(page_title="3星彩 AI 全自動雙模式驗證系統", page_
 st.title("🎯 3星彩 AI 全自動雙模式驗證系統")
 st.caption("開啟自動同步 • 雲端永久記憶 • 多期自動託管驗證 • 同期限合紅底標示")
 
+SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
+BASE_GS_URL = "https://" + "docs.google" + ".com/spreadsheets/d/" + SHEET_ID
+
 # ==========================================
-# 1. Google 試算表永久資料庫（批次防超載 & 歷史同步）
+# 1. Google 試算表永久資料庫（免金鑰 CSV 直連讀取 + 批次寫入）
 # ==========================================
 @st.cache_resource
 def get_spreadsheet():
     scopes = [
-        "https://googleapis.com",
-        "https://googleapis.com"
+        "https://" + "www.googleapis" + ".com/auth/spreadsheets",
+        "https://" + "www.googleapis" + ".com/auth/drive"
     ]
-    SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
     creds_dict = None
     for fname in ["gcp_key.json", "ninth-botany-516314-f9-f655916cb665.json"]:
         if os.path.exists(fname):
@@ -50,8 +50,7 @@ def get_google_sheet():
 @st.cache_data(ttl=15)
 def load_sheet_snapshot():
     try:
-        SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
-        csv_url = f"https://google.com{SHEET_ID}/gviz/tq?tqx=out:csv&gid=0"
+        csv_url = BASE_GS_URL + "/gviz/tq?tqx=out:csv&gid=0"
         r = requests.get(csv_url, timeout=10)
         r.encoding = "utf-8"
         if r.status_code != 200:
@@ -71,12 +70,10 @@ def load_sheet_snapshot():
         return list(reversed(records)), auto_until
     except Exception:
         return [], ""
-
 @st.cache_data(ttl=15)
 def load_cloud_history():
     try:
-        SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
-        csv_url = f"https://google.com{SHEET_ID}/gviz/tq?tqx=out:csv&sheet=history"
+        csv_url = BASE_GS_URL + "/gviz/tq?tqx=out:csv&sheet=history"
         r = requests.get(csv_url, timeout=10)
         r.encoding = "utf-8"
         if r.status_code != 200:
@@ -132,25 +129,6 @@ def set_auto_until(date_str):
         st.error(f"設定託管失敗：{e}")
     return False
 
-@st.cache_data(ttl=15)
-def load_cloud_history():
-    try:
-        sb = get_spreadsheet()
-        if not sb:
-            return {}, "找不到試算表連線"
-        ws = sb.worksheet("history")
-        vals = ws.get_all_values()
-        res = {}
-        for row in vals[1:]:
-            if len(row) >= 2:
-                p_str = str(row[0]).strip()
-                n_str = str(row[1]).strip().zfill(3)
-                if p_str and len(n_str) == 3 and n_str.isdigit():
-                    res[p_str] = n_str
-        return res, f"成功讀取 {len(res)} 筆（試算表共 {len(vals)} 列）"
-    except Exception as e:
-        return {}, f"讀取錯誤：{e}"
-
 def load_data():
     records_map = {}
     if os.path.exists("data.txt"):
@@ -181,12 +159,10 @@ if st.button("🔄 立即從雲端試算表同步最新開獎資料", use_contai
     st.cache_data.clear()
     st.rerun()
 
-
 history_data = load_data()
 if len(history_data) < 60:
     st.warning("目前資料不足，請確認 data.txt 或試算表 history 分頁！")
     st.stop()
-
 # ==========================================
 # 2. 計算專業指標、頂部看板 & 🚦 進場紅綠燈偵測
 # ==========================================
@@ -213,6 +189,7 @@ def get_tail_missing(data):
             count += 1
         tail_miss[d_str] = count
     return tail_miss
+
 def check_entry_signal(data):
     tail_miss = get_tail_missing(data)
     max_tail_m = max(tail_miss.values())
@@ -242,7 +219,6 @@ if is_green_light:
     st.success(f"🟢 **本期進場訊號：亮綠燈（建議出手測試）** ｜ 觸發條件：{signal_reason}")
 else:
     st.warning(f"🟡 **本期進場訊號：亮黃燈（建議觀望不買，省下本金）** ｜ 原因：{signal_reason}")
-
 # ==========================================
 # 3. 純數學馬可夫鏈條件機率選號引擎（極速版）
 # ==========================================
@@ -252,7 +228,7 @@ def generate_picks(past_data, strategy, count=5, kill_digits=None):
     counts = Counter("".join(past_data))
     missing = get_missing_stats(past_data)
     prev_num = past_data[-1]
-    
+
     related_digits = set()
     for ch in prev_num:
         d = int(ch)
