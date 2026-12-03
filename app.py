@@ -150,7 +150,6 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
 
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_cloud_rows = []
-    debug_msgs = []
 
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
@@ -168,46 +167,23 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
         if status_text:
-            status_text.text(f"正在抓取台灣彩券官方標準資料 {month_str}... ({idx+1}/{actual_months})")
+            status_text.text(f"正在連線台彩官方檢查 {month_str}... ({idx+1}/{actual_months})")
         target_url = f"{base_api}?period=&month={month_str}&pageNum=1&pageSize=50"
-        results = []
-
-        # 通道 1：台灣 IP 直接連線台彩官方 API
         try:
-            res = cffi_requests.get(target_url, headers=req_headers, impersonate="chrome120", timeout=8)
+            # 台灣 IP 電腦端 0.5 秒秒過；雲端海外 IP 3 秒自動跳過不卡頓
+            res = cffi_requests.get(target_url, headers=req_headers, impersonate="chrome120", timeout=3)
             if res.status_code == 200 and res.text.strip().startswith("{"):
                 results = res.json().get("content", {}).get("lotto3DRes", [])
+                for item in results:
+                    period = str(item.get("period", "")).strip()
+                    nums = item.get("drawNumberAppear", [])
+                    if period and len(nums) == 3 and period not in existing_records:
+                        num_str = "".join(str(n) for n in nums)
+                        existing_records[period] = num_str
+                        new_cloud_rows.append([period, num_str])
+            else:
+                break
         except Exception:
-            pass
-
-        # 通道 2：若雲端美國 IP 遇 403，自動透過全球邊緣節點轉發抓取 100% 原生台彩官方 JSON
-        if not results:
-            p1 = "https://" + "api." + "allorigins" + ".win/raw?url="
-            p2 = "https://" + "corsproxy" + ".io/?"
-            q_url = requests.utils.quote(target_url, safe="")
-            proxy_urls = [p1 + q_url, p2 + q_url]
-
-            for p_url in proxy_urls:
-                try:
-                    r_p = requests.get(p_url, timeout=12)
-                    if r_p.status_code == 200 and "lotto3DRes" in r_p.text:
-                        data_json = json.loads(r_p.text)
-                        results = data_json.get("content", {}).get("lotto3DRes", [])
-                        if results:
-                            break
-                except Exception as e:
-                    debug_msgs.append(f"轉發異常:{type(e).__name__}")
-
-        if results:
-            for item in results:
-                period = str(item.get("period", "")).strip()
-                nums = item.get("drawNumberAppear", [])
-                if period and len(nums) == 3 and period not in existing_records:
-                    num_str = "".join(str(n) for n in nums)
-                    existing_records[period] = num_str
-                    new_cloud_rows.append([period, num_str])
-        else:
-            debug_msgs.append(f"{month_str}未取得資料")
             break
 
         if progress_bar:
@@ -222,9 +198,6 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     if progress_bar:
         progress_bar.empty()
 
-    if not silent and not new_cloud_rows and debug_msgs:
-        st.info(f"ℹ️ 同步檢查完成，目前無新增期數（狀態：{' | '.join(debug_msgs)}）")
-
     sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
     if sorted_periods:
         with open("data.txt", "w", encoding="utf-8") as f:
@@ -232,7 +205,7 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
                 f.write(f"{p}:{existing_records[p]}\n")
         if new_cloud_rows:
             append_cloud_history(new_cloud_rows)
-            st.toast(f"⚡ 同步成功！新增 {len(new_cloud_rows)} 期台灣彩券官方開獎資料！")
+            st.toast(f"⚡ 同步成功！新增 {len(new_cloud_rows)} 期最新開獎資料並已寫入雲端試算表！")
         latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
         return [existing_records[p] for p in sorted_periods], latest_info
 
