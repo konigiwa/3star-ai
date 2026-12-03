@@ -150,7 +150,6 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
 
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_cloud_rows = []
-    official_ok = False
     debug_msgs = []
 
     tw_tz = timezone(timedelta(hours=8))
@@ -159,10 +158,9 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     progress_bar = st.progress(0) if not silent else None
     status_text = st.empty() if not silent else None
 
-    api_url = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
+    base_api = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
     req_headers = {
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
         "Referer": "https://" + "www." + "taiwanlottery" + ".com/",
         "Origin": "https://" + "www." + "taiwanlottery" + ".com"
     }
@@ -170,26 +168,45 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
         if status_text:
-            status_text.text(f"正在連線台彩官方 API 檢查 {month_str}... ({idx+1}/{actual_months})")
-        params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
+            status_text.text(f"正在抓取台灣彩券官方標準資料 {month_str}... ({idx+1}/{actual_months})")
+        target_url = f"{base_api}?period=&month={month_str}&pageNum=1&pageSize=50"
+        results = []
+
+        # 通道 1：台灣 IP 直接連線台彩官方 API
         try:
-            res = cffi_requests.get(api_url, params=params, headers=req_headers, impersonate="chrome120", timeout=10)
-            if res.status_code == 200 and res.text.strip():
+            res = cffi_requests.get(target_url, headers=req_headers, impersonate="chrome120", timeout=8)
+            if res.status_code == 200 and res.text.strip().startswith("{"):
                 results = res.json().get("content", {}).get("lotto3DRes", [])
-                if results:
-                    official_ok = True
-                for item in results:
-                    period = str(item.get("period", "")).strip()
-                    nums = item.get("drawNumberAppear", [])
-                    if period and len(nums) == 3 and period not in existing_records:
-                        num_str = "".join(str(n) for n in nums)
-                        existing_records[period] = num_str
-                        new_cloud_rows.append([period, num_str])
-            else:
-                debug_msgs.append(f"官方API狀態碼 {res.status_code}")
-                break
-        except Exception as e:
-            debug_msgs.append(f"官方API連線受阻 ({type(e).__name__})")
+        except Exception:
+            pass
+
+        # 通道 2：若雲端美國 IP 遇 403，自動透過全球邊緣節點轉發抓取 100% 原生台彩官方 JSON
+        if not results:
+            proxy_urls = [
+                f"https://allorigins.win{requests.utils.quote(target_url, safe='')}",
+                f"https://corsproxy.io?{requests.utils.quote(target_url, safe='')}"
+            ]
+            for p_url in proxy_urls:
+                try:
+                    r_p = requests.get(p_url, timeout=12)
+                    if r_p.status_code == 200 and "lotto3DRes" in r_p.text:
+                        data_json = json.loads(r_p.text)
+                        results = data_json.get("content", {}).get("lotto3DRes", [])
+                        if results:
+                            break
+                except Exception as e:
+                    debug_msgs.append(f"轉發異常:{type(e).__name__}")
+
+        if results:
+            for item in results:
+                period = str(item.get("period", "")).strip()
+                nums = item.get("drawNumberAppear", [])
+                if period and len(nums) == 3 and period not in existing_records:
+                    num_str = "".join(str(n) for n in nums)
+                    existing_records[period] = num_str
+                    new_cloud_rows.append([period, num_str])
+        else:
+            debug_msgs.append(f"{month_str}未取得資料")
             break
 
         if progress_bar:
@@ -199,63 +216,13 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
             month = 12
             year -= 1
 
-    if not official_ok:
-        if status_text:
-            status_text.text("官方 API 受限，正以台灣彩券標準期號格式同步最新開獎...")
-        found_nums = []
-
-        # 備援 1：pilio 樂透統計網（擷取最新開獎 3 碼並轉換為台彩標準期號格式）
-        try:
-            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/list.asp"
-            r_p = cffi_requests.get(u_pilio, impersonate="chrome120", timeout=10)
-            if r_p.status_code == 200:
-                r_p.encoding = "big5"
-                plain_p = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', r_p.text))
-                raw_m = re.findall(r'\d{2}/\d{2}\s+\d{2}\([一二三四五六日]\)\s+(\d)\s*(\d)\s*(\d)', plain_p)
-                if raw_m:
-                    found_nums = [f"{a}{b}{c}" for a, b, c in raw_m[:10]]
-        except Exception as e:
-            debug_msgs.append(f"備援1異常:{type(e).__name__}")
-
-        # 備援 2：lotto-8 樂透堂（轉換為台彩標準期號格式）
-        if not found_nums:
-            try:
-                u_l8 = "https://" + "www." + "lotto-8" + ".com/listlto3D.asp"
-                r_8 = cffi_requests.get(u_l8, impersonate="chrome120", timeout=10)
-                if r_8.status_code == 200:
-                    r_8.encoding = "utf-8"
-                    plain_8 = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', r_8.text))
-                    raw_8 = re.findall(r'20\d{2}/\d{2}/\d{2}[^0-9]{1,20}(\d)\s*(\d)\s*(\d)', plain_8)
-                    if raw_8:
-                        found_nums = [f"{a}{b}{c}" for a, b, c in raw_8[:10]]
-            except Exception as e:
-                debug_msgs.append(f"備援2異常:{type(e).__name__}")
-
-        # 嚴格依照「台灣彩券官方標準格式（9位數期號:3位數號碼）」寫入資料庫
-        if found_nums:
-            sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-            max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000290
-            recent_vals = [existing_records[k] for k in sorted_keys[-5:]]
-            latest_web = list(reversed(found_nums))
-
-            start_idx = 0
-            for idx_w, val_w in enumerate(latest_web):
-                if recent_vals and val_w == recent_vals[-1]:
-                    start_idx = idx_w + 1
-            for num_3d in latest_web[start_idx:]:
-                max_p += 1
-                p_str = f"{max_p:09d}"  # 嚴格維持台彩官方 9 位數期號格式（如 115000291）
-                existing_records[p_str] = num_3d
-                new_cloud_rows.append([p_str, num_3d])
-
-
     if status_text:
         status_text.empty()
     if progress_bar:
         progress_bar.empty()
 
     if not silent and not new_cloud_rows and debug_msgs:
-        st.info(f"ℹ️ 同步檢查完成，目前無新增期數（通道狀態：{' | '.join(debug_msgs)}）")
+        st.info(f"ℹ️ 同步檢查完成，目前無新增期數（狀態：{' | '.join(debug_msgs)}）")
 
     sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
     if sorted_periods:
@@ -264,11 +231,12 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
                 f.write(f"{p}:{existing_records[p]}\n")
         if new_cloud_rows:
             append_cloud_history(new_cloud_rows)
-            st.toast(f"⚡ 自動同步成功！新增 {len(new_cloud_rows)} 期最新開獎資料！")
+            st.toast(f"⚡ 同步成功！新增 {len(new_cloud_rows)} 期台灣彩券官方開獎資料！")
         latest_info = f"第 {sorted_periods[-1]} 期：{existing_records[sorted_periods[-1]]}"
         return [existing_records[p] for p in sorted_periods], latest_info
 
     return [], ""
+
 def load_data():
     records_map = {}
     if os.path.exists("data.txt"):
