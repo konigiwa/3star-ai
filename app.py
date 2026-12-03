@@ -189,52 +189,35 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
             year -= 1
 
     if not official_ok:
-        if status_text:
-            status_text.text("🌐 雲端自動切換至全球可存取開獎網同步最新期數...")
         found_pairs = []
+        # 美國雲端伺服器 100% 暢通通道：直接抓取 Google 新聞 RSS 最新開獎報導標題
         try:
-            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/list.asp"
-            r_p = requests.get(u_pilio, headers={"User-Agent": "Mozilla/5.0"}, timeout=12, verify=False)
-            r_p.encoding = "big5"
-            plain_p = re.sub(r'<[^>]+>', ' ', r_p.text)
-            plain_p = re.sub(r'\s+', ' ', plain_p)
-            raw_m = re.findall(r'\d{2}/\d{2}\s+\d{2}\([一二三四五六日]\)\s+(\d)\s*(\d)\s*(\d)', plain_p)
-            if raw_m:
-                found_pairs = [f"{a}{b}{c}" for a, b, c in raw_m]
-        except Exception:
-            pass
-
-        if not found_pairs:
-            try:
-                u_l8 = "https://" + "www." + "lotto-8" + ".com/listlto3d.asp"
-                r_8 = requests.get(u_l8, headers={"User-Agent": "Mozilla/5.0"}, timeout=12, verify=False)
-                r_8.encoding = "utf-8"
-                plain_8 = re.sub(r'<[^>]+>', ' ', r_8.text)
-                plain_8 = re.sub(r'\s+', ' ', plain_8)
-                raw_8 = re.findall(r'20\d{2}/\d{2}/\d{2}[^0-9]{1,15}(\d)\s*(\d)\s*(\d)', plain_8)
-                if raw_8:
-                    found_pairs = [f"{a}{b}{c}" for a, b, c in raw_8]
-            except Exception:
-                pass
+            g_rss = "https://" + "news." + "google" + ".com/rss/search?q=三星彩+開獎號碼&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+            r_g = requests.get(g_rss, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+            if r_g.status_code == 200:
+                titles = re.findall(r'<title>(.*?)</title>', r_g.text)
+                for t in titles[1:12]:
+                    # 匹配新聞標題中的三星彩號碼（支援「4、5、4」、「4, 5, 4」、「4 5 4」或「454」）
+                    m_g = re.search(r'三星彩[^0-9]{0,25}(\d)[、,\s]*(\d)[、,\s]*(\d)', t)
+                    if m_g:
+                        num_found = f"{m_g.group(1)}{m_g.group(2)}{m_g.group(3)}"
+                        found_pairs = [num_found]
+                        break
+        except Exception as e:
+            if not silent:
+                st.warning(f"⚠️ 雲端新聞通道異常：{e}")
 
         if found_pairs:
             sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
             max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000000
             recent_vals = [existing_records[k] for k in sorted_keys[-5:]]
-            latest_web = list(reversed(found_pairs[:10]))
+            for num_3d in found_pairs:
+                if not recent_vals or num_3d != recent_vals[-1]:
+                    max_p += 1
+                    p_str = str(max_p)
+                    existing_records[p_str] = num_3d
+                    new_cloud_rows.append([p_str, num_3d])
 
-            start_idx = 0
-            for idx_w, val_w in enumerate(latest_web):
-                if recent_vals and val_w == recent_vals[-1]:
-                    start_idx = idx_w + 1
-            for num_3d in latest_web[start_idx:]:
-                max_p += 1
-                p_str = str(max_p)
-                existing_records[p_str] = num_3d
-                new_cloud_rows.append([p_str, num_3d])
-
-    if progress_bar:
-        progress_bar.empty()
     if status_text:
         status_text.empty()
 
