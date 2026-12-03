@@ -90,16 +90,23 @@ def load_cloud_history():
     except Exception as e:
         return {}, f"讀取錯誤：{e}"
 
-def save_records_batch(rows_list):
+GAS_WEBAPP_URL = "https://" + "script.google" + ".com/macros/s/AKfycbwzpPkWLIj2PJM2REs8K7MqdauLU5UytP7LEtJTBMH8sNbdJ1rytKq8r6H4O2bjCzSN/exec"
+
+def call_gas_write(payload):
     try:
-        sheet = get_google_sheet()
-        if sheet and rows_list:
-            sheet.append_rows(rows_list)
+        r = requests.post(GAS_WEBAPP_URL, json=payload, timeout=15)
+        if r.status_code == 200 and "OK" in r.text:
             load_sheet_snapshot.clear()
             return True
+        st.error(f"雲端寫入回應異常（狀態碼 {r.status_code}）")
     except Exception as e:
-        st.error(f"雲端存檔失敗：{e}")
+        st.error(f"雲端寫入連線失敗：{e}")
     return False
+
+def save_records_batch(rows_list):
+    if not rows_list:
+        return False
+    return call_gas_write({"action": "append_rows", "rows": rows_list})
 
 def save_record(target_after_draw, mode_label, picks):
     now_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
@@ -107,27 +114,10 @@ def save_record(target_after_draw, mode_label, picks):
     return save_records_batch([[now_str, str(target_after_draw), mode_label, picks_str]])
 
 def clear_records():
-    try:
-        sheet = get_google_sheet()
-        if sheet:
-            sheet.clear()
-            sheet.append_row(["time", "after_draw", "mode", "picks"])
-            load_sheet_snapshot.clear()
-            return True
-    except Exception as e:
-        st.error(f"清空紀錄失敗：{e}")
-    return False
+    return call_gas_write({"action": "clear"})
 
 def set_auto_until(date_str):
-    try:
-        sheet = get_google_sheet()
-        if sheet:
-            sheet.update("A1:F1", [["time", "after_draw", "mode", "picks", "auto_until", date_str]])
-            load_sheet_snapshot.clear()
-            return True
-    except Exception as e:
-        st.error(f"設定託管失敗：{e}")
-    return False
+    return call_gas_write({"action": "set_auto", "date_str": date_str})
 
 def load_data():
     records_map = {}
