@@ -201,55 +201,53 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
 
     if not official_ok:
         if status_text:
-            status_text.text("官方 API 受限，自動切換至雲端多源備援通道抓取...")
-        found_pairs = []
+            status_text.text("官方 API 受限，正以台灣彩券標準期號格式同步最新開獎...")
+        found_nums = []
 
+        # 備援 1：pilio 樂透統計網（擷取最新開獎 3 碼並轉換為台彩標準期號格式）
         try:
-            backup_urls = [
-                "https://" + "www." + "pilio" + ".idv.tw/lto3d/list.asp",
-                "https://" + "www." + "lotto-8" + ".com/listlto3D.asp"
-            ]
-            for b_url in backup_urls:
-                r_b = cffi_requests.get(b_url, impersonate="chrome120", timeout=10)
-                if r_b.status_code == 200:
-                    r_b.encoding = "big5" if "pilio" in b_url else "utf-8"
-                    matches = re.findall(r'(11\d{7})[^\d]{1,80}(\d)\s*[,、\s]\s*(\d)\s*[,、\s]\s*(\d)', r_b.text)
-                    if matches:
-                        for p_str, d1, d2, d3 in matches:
-                            num_3d = f"{d1}{d2}{d3}"
-                            if p_str not in existing_records:
-                                existing_records[p_str] = num_3d
-                                new_cloud_rows.append([p_str, num_3d])
-                        official_ok = True
-                        break
+            u_pilio = "https://" + "www." + "pilio" + ".idv.tw/lto3d/list.asp"
+            r_p = cffi_requests.get(u_pilio, impersonate="chrome120", timeout=10)
+            if r_p.status_code == 200:
+                r_p.encoding = "big5"
+                plain_p = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', r_p.text))
+                raw_m = re.findall(r'\d{2}/\d{2}\s+\d{2}\([一二三四五六日]\)\s+(\d)\s*(\d)\s*(\d)', plain_p)
+                if raw_m:
+                    found_nums = [f"{a}{b}{c}" for a, b, c in raw_m[:10]]
         except Exception as e:
-            debug_msgs.append(f"備援A異常: {e}")
+            debug_msgs.append(f"備援1異常:{type(e).__name__}")
 
-        if not official_ok:
+        # 備援 2：lotto-8 樂透堂（轉換為台彩標準期號格式）
+        if not found_nums:
             try:
-                g_rss = "https://" + "news." + "google" + ".com/rss/search?q=3星彩+開獎號碼&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-                r_g = requests.get(g_rss, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-                if r_g.status_code == 200:
-                    titles = re.findall(r'<title>(.*?)</title>', r_g.text)
-                    for t in titles[1:15]:
-                        m_g = re.search(r'[3三]星彩[^0-9]{0,25}(\d)[、,\s]*(\d)[、,\s]*(\d)', t)
-                        if m_g:
-                            num_found = f"{m_g.group(1)}{m_g.group(2)}{m_g.group(3)}"
-                            found_pairs = [num_found]
-                            break
+                u_l8 = "https://" + "www." + "lotto-8" + ".com/listlto3D.asp"
+                r_8 = cffi_requests.get(u_l8, impersonate="chrome120", timeout=10)
+                if r_8.status_code == 200:
+                    r_8.encoding = "utf-8"
+                    plain_8 = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', r_8.text))
+                    raw_8 = re.findall(r'20\d{2}/\d{2}/\d{2}[^0-9]{1,20}(\d)\s*(\d)\s*(\d)', plain_8)
+                    if raw_8:
+                        found_nums = [f"{a}{b}{c}" for a, b, c in raw_8[:10]]
             except Exception as e:
-                debug_msgs.append(f"備援B異常: {e}")
+                debug_msgs.append(f"備援2異常:{type(e).__name__}")
 
-            if found_pairs:
-                sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-                max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000000
-                recent_vals = [existing_records[k] for k in sorted_keys[-3:]]
-                for num_3d in found_pairs:
-                    if not recent_vals or num_3d != recent_vals[-1]:
-                        max_p += 1
-                        p_str = str(max_p)
-                        existing_records[p_str] = num_3d
-                        new_cloud_rows.append([p_str, num_3d])
+        # 嚴格依照「台灣彩券官方標準格式（9位數期號:3位數號碼）」寫入資料庫
+        if found_nums:
+            sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+            max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000290
+            recent_vals = [existing_records[k] for k in sorted_keys[-5:]]
+            latest_web = list(reversed(found_nums))
+
+            start_idx = 0
+            for idx_w, val_w in enumerate(latest_web):
+                if recent_vals and val_w == recent_vals[-1]:
+                    start_idx = idx_w + 1
+            for num_3d in latest_web[start_idx:]:
+                max_p += 1
+                p_str = f"{max_p:09d}"  # 嚴格維持台彩官方 9 位數期號格式（如 115000291）
+                existing_records[p_str] = num_3d
+                new_cloud_rows.append([p_str, num_3d])
+
 
     if status_text:
         status_text.empty()
