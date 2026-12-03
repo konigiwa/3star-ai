@@ -50,23 +50,48 @@ def get_google_sheet():
 @st.cache_data(ttl=15)
 def load_sheet_snapshot():
     try:
-        sheet = get_google_sheet()
-        if sheet:
-            all_vals = sheet.get_all_values()
-            if not all_vals:
-                return [], ""
-            header = all_vals[0]
-            auto_until = header[5].strip() if len(header) >= 6 else ""
-            records = []
-            for row in all_vals[1:]:
-                if len(row) >= 4:
-                    records.append({"time": row[0], "after_draw": row[1], "mode": row[2], "picks": row[3]})
-                elif len(row) == 3:
-                    records.append({"time": row[0], "after_draw": row[1], "mode": "🛡️ 低風險鎖尾模式", "picks": row[2]})
-            return list(reversed(records)), auto_until
+        SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
+        csv_url = f"https://google.com{SHEET_ID}/gviz/tq?tqx=out:csv&gid=0"
+        r = requests.get(csv_url, timeout=10)
+        r.encoding = "utf-8"
+        if r.status_code != 200:
+            return [], ""
+        lines = [line for line in r.text.splitlines() if line.strip()]
+        if not lines:
+            return [], ""
+        header = [p.strip().strip('"') for p in lines[0].split(",")]
+        auto_until = header[5].strip() if len(header) >= 6 else ""
+        records = []
+        for line in lines[1:]:
+            row = [p.strip().strip('"') for p in line.split(",")]
+            if len(row) >= 4:
+                records.append({"time": row[0], "after_draw": row[1], "mode": row[2], "picks": row[3]})
+            elif len(row) == 3:
+                records.append({"time": row[0], "after_draw": row[1], "mode": "🛡️ 低風險鎖尾模式", "picks": row[2]})
+        return list(reversed(records)), auto_until
     except Exception:
-        pass
-    return [], ""
+        return [], ""
+
+@st.cache_data(ttl=15)
+def load_cloud_history():
+    try:
+        SHEET_ID = "1RUXRF7IF662hDFdUglYi6VllRt1luzeU15BtBGy0YuU"
+        csv_url = f"https://google.com{SHEET_ID}/gviz/tq?tqx=out:csv&sheet=history"
+        r = requests.get(csv_url, timeout=10)
+        r.encoding = "utf-8"
+        if r.status_code != 200:
+            return {}, f"連線狀態碼：{r.status_code}"
+        res = {}
+        for line in r.text.splitlines()[1:]:
+            parts = [p.strip().strip('"') for p in line.split(",")]
+            if len(parts) >= 2:
+                p_str = parts[0].strip()
+                n_str = parts[1].strip().zfill(3)
+                if p_str and len(n_str) == 3 and n_str.isdigit():
+                    res[p_str] = n_str
+        return res, f"✅ 雲端同步成功！已讀取 {len(res)} 期開獎資料"
+    except Exception as e:
+        return {}, f"讀取錯誤：{e}"
 
 def save_records_batch(rows_list):
     try:
