@@ -21,16 +21,26 @@ st.caption("開啟自動同步 • 雲端永久記憶 • 多期自動託管驗�
 # 1. Google 試算表永久資料庫（批次防超載 & 歷史同步）
 # ==========================================
 @st.cache_resource
+@st.cache_resource
 def get_spreadsheet():
     scopes = [
-        "https://" + "www." + "googleapis" + ".com/auth/spreadsheets",
-        "https://" + "www." + "googleapis" + ".com/auth/drive"
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
     ]
-    if os.path.exists("gcp_key.json"):
-        creds = Credentials.from_service_account_file("gcp_key.json", scopes=scopes)
-        return gspread.authorize(creds).open("3star_records")
-    if "GCP_JSON" in os.environ:
+    creds_dict = None
+    # 1. 支援本地檔案（自動尋找 gcp_key.json 或你的服務帳戶 json）
+    for fname in ["gcp_key.json", "ninth-botany-516314-f9-f655916cb665.json"]:
+        if os.path.exists(fname):
+            creds = Credentials.from_service_account_file(fname, scopes=scopes)
+            return gspread.authorize(creds).open("3star_records")
+    # 2. 支援 Streamlit Cloud Secrets 或環境變數
+    if "GCP_JSON" in st.secrets:
+        val = st.secrets["GCP_JSON"]
+        creds_dict = json.loads(val) if isinstance(val, str) else dict(val)
+    elif "GCP_JSON" in os.environ:
         creds_dict = json.loads(os.environ["GCP_JSON"])
+
+    if creds_dict:
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
         return gspread.authorize(creds).open("3star_records")
     return None
@@ -98,6 +108,7 @@ def set_auto_until(date_str):
     except Exception as e:
         st.error(f"設定託管失敗：{e}")
     return False
+
 @st.cache_data(ttl=60)
 def load_cloud_history():
     try:
@@ -144,6 +155,7 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     actual_months = 2 if len(existing_records) >= 500 else months_to_fetch
     new_cloud_rows = []
     official_ok = False
+    debug_msgs = []
 
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
@@ -151,20 +163,22 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
     progress_bar = st.progress(0) if not silent else None
     status_text = st.empty() if not silent else None
 
-    api_url = "https://" + "api." + "taiwanlottery" + ".com/TLCAPIWeB/Lottery/3DResult"
+    api_url = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/3DResult"
     req_headers = {
         "Accept": "application/json, text/plain, */*",
-        "Referer": "https://" + "www." + "taiwanlottery" + ".com/",
-        "Origin": "https://" + "www." + "taiwanlottery" + ".com"
+        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+        "Referer": "https://www.taiwanlottery.com/",
+        "Origin": "https://www.taiwanlottery.com"
     }
 
+    # 通道 1：台灣彩券官方 API
     for idx in range(actual_months):
         month_str = f"{year}-{month:02d}"
         if status_text:
-            status_text.text(f"正在連線檢查 {month_str} 開獎資料... ({idx+1}/{actual_months})")
+            status_text.text(f"正在連線台彩官方 API 檢查 {month_str}... ({idx+1}/{actual_months})")
         params = {"period": "", "month": month_str, "pageNum": 1, "pageSize": 50}
         try:
-            res = cffi_requests.get(api_url, params=params, headers=req_headers, impersonate="chrome", timeout=8)
+            res = cffi_requests.get(api_url, params=params, headers=req_headers, impersonate="chrome120", timeout=10)
             if res.status_code == 200 and res.text.strip():
                 results = res.json().get("content", {}).get("lotto3DRes", [])
                 if results:
@@ -177,10 +191,12 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
                         existing_records[period] = num_str
                         new_cloud_rows.append([period, num_str])
             else:
+                debug_msgs.append(f"官方API狀態碼 {res.status_code}")
                 break
-        except Exception:
+        except Exception as e:
+            debug_msgs.append(f"官方API連線受阻 ({type(e).__name__})")
             break
-        
+
         if progress_bar:
             progress_bar.progress((idx + 1) / actual_months)
         month -= 1
@@ -188,38 +204,69 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
             month = 12
             year -= 1
 
+    # 通道 2：若官方 API 封鎖海外雲端 IP，自動切換至「第三方開獎網 + Google新聞 RSS」雙備援
     if not official_ok:
+        if status_text:
+            status_text.text("官方 API 受限，自動切換至雲端多源備援通道抓取...")
         found_pairs = []
-        # 美國雲端伺服器 100% 暢通通道：直接抓取 Google 新聞 RSS 最新開獎報導標題
+
+        # 備援 A：第三方台灣彩券歷史開獎統計站（支援直接抓到完整期號與號碼）
         try:
-            g_rss = "https://" + "news." + "google" + ".com/rss/search?q=三星彩+開獎號碼&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-            r_g = requests.get(g_rss, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-            if r_g.status_code == 200:
-                titles = re.findall(r'<title>(.*?)</title>', r_g.text)
-                for t in titles[1:12]:
-                    # 匹配新聞標題中的三星彩號碼（支援「4、5、4」、「4, 5, 4」、「4 5 4」或「454」）
-                    m_g = re.search(r'三星彩[^0-9]{0,25}(\d)[、,\s]*(\d)[、,\s]*(\d)', t)
-                    if m_g:
-                        num_found = f"{m_g.group(1)}{m_g.group(2)}{m_g.group(3)}"
-                        found_pairs = [num_found]
+            backup_urls = [
+                "https://www.pilio.idv.tw/lto3d/list.asp",
+                "https://www.lotto-8.com/listlto3D.asp"
+            ]
+            for b_url in backup_urls:
+                r_b = cffi_requests.get(b_url, impersonate="chrome120", timeout=10)
+                if r_b.status_code == 200:
+                    r_b.encoding = "big5" if "pilio" in b_url else "utf-8"
+                    # 匹配「115000291」期號與對應的 3 個開獎號碼
+                    matches = re.findall(r'(11\d{7})[^\d]{1,80}(\d)\s*[,、\s]\s*(\d)\s*[,、\s]\s*(\d)', r_b.text)
+                    if matches:
+                        for p_str, d1, d2, d3 in matches:
+                            num_3d = f"{d1}{d2}{d3}"
+                            if p_str not in existing_records:
+                                existing_records[p_str] = num_3d
+                                new_cloud_rows.append([p_str, num_3d])
+                        official_ok = True
                         break
         except Exception as e:
-            if not silent:
-                st.warning(f"⚠️ 雲端新聞通道異常：{e}")
+            debug_msgs.append(f"備援A異常: {e}")
 
-        if found_pairs:
-            sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-            max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000000
-            recent_vals = [existing_records[k] for k in sorted_keys[-5:]]
-            for num_3d in found_pairs:
-                if not recent_vals or num_3d != recent_vals[-1]:
-                    max_p += 1
-                    p_str = str(max_p)
-                    existing_records[p_str] = num_3d
-                    new_cloud_rows.append([p_str, num_3d])
+        # 備援 B：Google 新聞 RSS（同時支援「3星彩」與「三星彩」）
+        if not official_ok:
+            try:
+                g_rss = "https://news.google.com/rss/search?q=3星彩+開獎號碼&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+                r_g = requests.get(g_rss, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+                if r_g.status_code == 200:
+                    titles = re.findall(r'<title>(.*?)</title>', r_g.text)
+                    for t in titles[1:15]:
+                        m_g = re.search(r'[3三]星彩[^0-9]{0,25}(\d)[、,\s]*(\d)[、,\s]*(\d)', t)
+                        if m_g:
+                            num_found = f"{m_g.group(1)}{m_g.group(2)}{m_g.group(3)}"
+                            found_pairs = [num_found]
+                            break
+            except Exception as e:
+                debug_msgs.append(f"備援B異常: {e}")
+
+            if found_pairs:
+                sorted_keys = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
+                max_p = int(sorted_keys[-1]) if sorted_keys and sorted_keys[-1].isdigit() else 115000000
+                recent_vals = [existing_records[k] for k in sorted_keys[-3:]]
+                for num_3d in found_pairs:
+                    if not recent_vals or num_3d != recent_vals[-1]:
+                        max_p += 1
+                        p_str = str(max_p)
+                        existing_records[p_str] = num_3d
+                        new_cloud_rows.append([p_str, num_3d])
 
     if status_text:
         status_text.empty()
+    if progress_bar:
+        progress_bar.empty()
+
+    if not silent and not new_cloud_rows and debug_msgs:
+        st.info(f"ℹ️ 同步檢查完成，目前無新增期數（通道狀態：{' | '.join(debug_msgs)}）")
 
     sorted_periods = sorted(existing_records.keys(), key=lambda x: int(x) if x.isdigit() else 0)
     if sorted_periods:
@@ -233,6 +280,16 @@ def fetch_taiwan_lottery(months_to_fetch=36, silent=False):
         return [existing_records[p] for p in sorted_periods], latest_info
 
     return [], ""
+
+if "auto_synced_on_load" not in st.session_state:
+    st.session_state.auto_synced_on_load = True
+    fetch_taiwan_lottery(36, silent=True)
+
+if st.button("🔄 立即連線同步最新開獎資料（開啟網頁亦會自動檢查）", use_container_width=True) or not os.path.exists("data.txt"):
+    st.cache_data.clear()
+    updated, latest_tag = fetch_taiwan_lottery(36, silent=False)
+    if updated:
+        st.success(f"同步完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
 def load_data():
     records_map = {}
     if os.path.exists("data.txt"):
@@ -241,22 +298,34 @@ def load_data():
                 line = line.strip()
                 if ":" in line:
                     p, n = line.split(":", 1)
+                    p, n = p.strip(), n.strip()
                     if len(n) == 3 and n.isdigit():
                         records_map[p] = n
-    records_map.update(load_cloud_history())
-    if records_map:
-        sorted_p = sorted(records_map.keys(), key=lambda x: int(x) if x.isdigit() else 0)
-        return [records_map[p] for p in sorted_p]
-    return []
 
+    cloud_hist = load_cloud_history()
+    for p, n in cloud_hist.items():
+        p, n = str(p).strip(), str(n).strip()
+        if len(n) == 3 and n.isdigit():
+            records_map[p] = n
+
+    if not records_map:
+        return []
+
+    sorted_p = sorted(
+        records_map.keys(),
+        key=lambda x: (0, int(x)) if x.isdigit() else (1, x)
+    )
+    return [records_map[p] for p in sorted_p]
+
+# 下面接著你原本的這幾行：
 if "auto_synced_on_load" not in st.session_state:
     st.session_state.auto_synced_on_load = True
     fetch_taiwan_lottery(36, silent=True)
 
 if st.button("🔄 立即連線同步最新開獎資料（開啟網頁亦會自動檢查）", use_container_width=True) or not os.path.exists("data.txt"):
+    st.cache_data.clear()
     updated, latest_tag = fetch_taiwan_lottery(36, silent=False)
     if updated:
-        st.cache_data.clear()
         st.success(f"同步完成！資料庫共累積 {len(updated)} 期（{latest_tag}）")
 
 history_data = load_data()
