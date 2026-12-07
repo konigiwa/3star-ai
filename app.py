@@ -151,37 +151,98 @@ else:
 # 3. 黃金鐵三角演算法與回測引擎
 # ==========================================
 def generate_picks(past_data, strategy, count=5, kill_digits=None):
-    kill_digits = kill_digits or []
+    kill_digits = set(kill_digits or [])
+    allowed = [str(i) for i in range(10) if str(i) not in kill_digits]
+    if len(allowed) < 3:
+        return []
+
     counts = Counter("".join(past_data))
     missing = get_missing_stats(past_data)
+    tail_miss = get_tail_missing(past_data)
     prev_num = past_data[-1]
     related_digits = {str((int(ch) + delta) % 10) for ch in prev_num for delta in (-1, 0, 1)}
 
     if strategy == "low_risk_tail":
         last_tail = prev_num[2]
-        trans = Counter(past_data[i + 1][2] for i in range(len(past_data) - 1) if past_data[i][2] == last_tail)
-        recent_t = Counter(num[2] for num in past_data[-30:])
-        scores = [
-            ((trans.get(str(i), 0) / max(1, sum(trans.values()))) * 0.6 + (recent_t.get(str(i), 0) / 30.0) * 0.4, str(i))
-            for i in range(10) if str(i) not in kill_digits
-        ]
-        scores.sort(reverse=True)
-        if len(scores) < 2: return []
+        trans = Counter(
+            past_data[i + 1][2]
+            for i in range(len(past_data) - 1)
+            if past_data[i][2] == last_tail
+        )
+        total_trans = max(1, sum(trans.values()))
+        scored_tails = []
+        for d in allowed:
+            m_prob = trans.get(d, 0) / total_trans
+            miss_bonus = min(tail_miss.get(d, 0), 20) / 20.0
+            score = m_prob * 0.65 + miss_bonus * 0.35
+            scored_tails.append((score, d))
+        scored_tails.sort(reverse=True)
+
         picks = []
-        for _, t_d in scores[:2]:
-            c_ten = Counter(num[1] for num in past_data if num[2] == t_d and num[1] not in kill_digits)
-            c_hun = Counter(num[0] for num in past_data if num[2] == t_d and num[0] not in kill_digits)
-            picks.append(f"{c_hun.most_common(1)[0][0] if c_hun else '0'}{c_ten.most_common(1)[0][0] if c_ten else '0'}{t_d}")
-        return picks
+        for _, t_d in scored_tails[:count]:
+            c_hun = Counter(num[0] for num in past_data if num[2] == t_d and num[0] in allowed)
+            c_ten = Counter(num[1] for num in past_data if num[2] == t_d and num[1] in allowed)
+            hun = c_hun.most_common(1)[0][0] if c_hun else allowed[0]
+            ten = c_ten.most_common(1)[0][0] if c_ten else allowed[-1]
+            cand = f"{hun}{ten}{t_d}"
+            if cand not in picks:
+                picks.append(cand)
+        return picks[:count]
 
     if strategy == "wheel_4":
-        scores_4 = [((missing[str(i)] * 1.4) + counts.get(str(i), 0) + (3 if str(i) in related_digits else 0), str(i))
-                    for i in range(10) if str(i) not in kill_digits]
-        scores_4.sort(reverse=True)
-        if len(scores_4) < 4: return []
-        t4 = [d for _, d in scores_4[:4]]
-        combos = [(t4[0], t4[1], t4[2]), (t4[0], t4[1], t4[3]), (t4[0], t4[2], t4[3]), (t4[1], t4[2], t4[3]), (t4[2], t4[0], t4[1])]
-        return ["".join(c) for c in combos[:count]]
+        scored_4 = []
+        for d in allowed:
+            s = missing.get(d, 0) * 1.3 + counts.get(d, 0) * 0.4 + (2.5 if d in related_digits else 0)
+            scored_4.append((s, d))
+        scored_4.sort(reverse=True)
+        top_pool = [d for _, d in scored_4[:min(5, len(scored_4))]]
+        combos = []
+        for i in range(len(top_pool)):
+            for j in range(i + 1, len(top_pool)):
+                for k in range(j + 1, len(top_pool)):
+                    combos.append(f"{top_pool[i]}{top_pool[j]}{top_pool[k]}")
+        return combos[:count]
+
+    # pro_combo 與其他策略：候選打分排序
+    candidates = []
+    for d1 in allowed:
+        for d2 in allowed:
+            for d3 in allowed:
+                if d1 == d2 or d2 == d3 or d1 == d3:
+                    continue
+                nums = [int(d1), int(d2), int(d3)]
+                s_val = sum(nums)
+                span = max(nums) - min(nums)
+                odd_cnt = sum(1 for x in nums if x % 2 == 1)
+                big_cnt = sum(1 for x in nums if x >= 5)
+
+                base = sum(missing.get(c, 0) * 0.8 + counts.get(c, 0) * 0.3 for c in (d1, d2, d3))
+                if strategy == "pro_combo":
+                    score = base
+                    if 10 <= s_val <= 17:
+                        score += 3.0
+                    if 3 <= span <= 7:
+                        score += 2.0
+                    if odd_cnt in (1, 2):
+                        score += 1.5
+                    if big_cnt in (1, 2):
+                        score += 1.5
+                    if any(c in related_digits for c in (d1, d2, d3)):
+                        score += 2.0
+                elif strategy == "random":
+                    score = 0.0
+                else:
+                    score = base
+                candidates.append((score, f"{d1}{d2}{d3}"))
+
+    if strategy == "random":
+        rng = random.Random(len(past_data) + sum(int(x) for x in prev_num))
+        pool = [c for _, c in candidates]
+        rng.shuffle(pool)
+        return pool[:count]
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return [c for _, c in candidates[:count]]
 
     weights = [0 if str(i) in kill_digits else ((missing[str(i)] * 1.5) + counts.get(str(i), 0) + 1 if strategy == "pro_combo" else 1) for i in range(10)]
     if sum(weights) == 0: return []
